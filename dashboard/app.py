@@ -52,7 +52,10 @@ def connection():
     return duckdb.connect(str(work / "civicpulse.duckdb"), read_only=True), work / "raw"
 
 
-con, raw_dir = connection()
+base_con, raw_dir = connection()
+# One DuckDB connection is shared across sessions; each script run gets its own
+# cursor, because a DuckDB connection must not be used by two threads at once.
+con = base_con.cursor()
 cats = con.execute("SELECT category_code, category_name, hours_allowed, clock FROM dim_category WHERE in_measures").df()
 # Zone 7 was split into 7A and 7B in April 2026; measures report the combined zone group.
 zones = con.execute("SELECT DISTINCT zone_group FROM dim_zone").df()
@@ -84,7 +87,7 @@ def zone_rank(*a, **k) -> pd.DataFrame:
 
 
 def show(chart, height=260):
-    st.altair_chart(T.style(chart, height), use_container_width=True, theme=None)
+    st.altair_chart(T.style(chart, height), width="stretch", theme=None)
 
 
 # ---------------------------------------------------------------- header
@@ -218,7 +221,7 @@ with tab_zone:
         card_title("Zone ranking", f"{view_label} · ranked by share within time allowed, then slowest 90th percentile")
         table = rank.assign(share=rank["share_within_allowed"] * 100)[
             ["rank", "zone_name", "registered", "median_hours_to_resolve", "p90_hours_to_resolve", "share", "open_backlog"]]
-        st.dataframe(table, hide_index=True, use_container_width=True, height=35 * (len(table) + 1) + 3, column_config={
+        st.dataframe(table, hide_index=True, width="stretch", height=35 * (len(table) + 1) + 3, column_config={
             "rank": st.column_config.NumberColumn("#", width="small"),
             "zone_name": st.column_config.TextColumn("Zone"),
             "registered": st.column_config.NumberColumn("Received", format="%d"),
@@ -336,7 +339,7 @@ with tab_quality:
         show(hbar(reasons, "Reason", "rows", "#64748b", ",.0f"), 300)
     with q2, st.container(border=True, key="card_11"):
         card_title("Load log", "One entry per monthly file")
-        st.dataframe(runs, hide_index=True, use_container_width=True, height=310, column_config={
+        st.dataframe(runs, hide_index=True, width="stretch", height=310, column_config={
             "source_file": "File", "status": "Status", "rows_read": st.column_config.NumberColumn("Read", format="%d"),
             "rows_loaded": st.column_config.NumberColumn("Loaded", format="%d"),
             "rows_set_aside": st.column_config.NumberColumn("Set aside", format="%d")})
@@ -354,7 +357,7 @@ with tab_defs:
         card_title("Time allowed by complaint type", "From the client's targets file · billing and tanker requests are not measured (BRD 5.2)")
         std = cats.assign(Clock=cats["clock"].map(CLOCK))
         st.dataframe(std[["category_name", "hours_allowed", "Clock"]].sort_values("hours_allowed"), hide_index=True,
-                     use_container_width=True, column_config={
+                     width="stretch", column_config={
                          "category_name": "Complaint type",
                          "hours_allowed": st.column_config.NumberColumn("Hours allowed", format="%d h")})
 
