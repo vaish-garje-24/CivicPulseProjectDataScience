@@ -1,0 +1,9 @@
+category_code,category_name,hours_allowed,clock
+BURST_MAIN,Burst main,12,24h
+LEAK,Leak,48,24h
+NO_SUPPLY,No supply,24,24h
+WATER_QUALITY,Water quality,24,24h
+LOW_PRESSURE,Low pressure,27,working
+METER,Meter fault,45,working
+BILLING,Billing query,45,working
+NEW_CONNECTION,New connection,90,working
