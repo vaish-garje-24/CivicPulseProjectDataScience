@@ -31,52 +31,64 @@ CREATE TABLE IF NOT EXISTS run_log (
     message         VARCHAR
 );
 CREATE TABLE IF NOT EXISTS clean_complaints (
-    complaint_id   VARCHAR PRIMARY KEY,
-    incident_ref   VARCHAR,
-    received_at    TIMESTAMP NOT NULL,
-    closed_at      TIMESTAMP,
-    category_code  VARCHAR NOT NULL,
-    zone_code      VARCHAR NOT NULL,
-    ward           VARCHAR,
-    channel        VARCHAR,
-    status         VARCHAR NOT NULL,
-    source_file    VARCHAR NOT NULL,
-    hours_24h      DOUBLE,
-    hours_working  DOUBLE,
-    run_id         INTEGER NOT NULL
+    complaint_id    VARCHAR PRIMARY KEY,
+    received_at     TIMESTAMP NOT NULL,
+    closed_at       TIMESTAMP,
+    category_code   VARCHAR NOT NULL,
+    zone_code       VARCHAR NOT NULL,
+    locality_key    VARCHAR,
+    locality_raw    VARCHAR,
+    channel         VARCHAR,
+    status          VARCHAR NOT NULL,
+    corrections     VARCHAR,          -- stated, rule-based corrections; NULL if none
+    source_file     VARCHAR NOT NULL,
+    hours_to_close  DOUBLE,           -- on the category's own clock (R19)
+    run_id          INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rejects (
-    source_file   VARCHAR NOT NULL,
-    row_number    INTEGER NOT NULL,
-    reason_code   VARCHAR NOT NULL,
-    complaint_id  VARCHAR,
-    received_at   VARCHAR,
-    closed_at     VARCHAR,
-    category      VARCHAR,
-    zone          VARCHAR,
-    status        VARCHAR,
-    run_id        INTEGER NOT NULL
+    source_file    VARCHAR NOT NULL,
+    row_number     INTEGER NOT NULL,
+    reason_code    VARCHAR NOT NULL,
+    complaint_id   VARCHAR,
+    reg_dt_raw     VARCHAR,
+    close_dt_raw   VARCHAR,
+    comp_type_raw  VARCHAR,
+    zone_raw       VARCHAR,
+    status_raw     VARCHAR,
+    run_id         INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reason_codes (reason_code VARCHAR PRIMARY KEY, meaning VARCHAR);
+CREATE TABLE IF NOT EXISTS correction_codes (correction_code VARCHAR PRIMARY KEY, meaning VARCHAR);
 """
 
 
-def connect(db_path: Path = None) -> duckdb.DuckDBPyConnection:
+def connect(db_path: Path = None, raw_dir: Path = None) -> duckdb.DuckDBPyConnection:
     db_path = Path(db_path or settings.DB_PATH)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(db_path))
     con.execute(SCHEMA)
     con.execute("DELETE FROM reason_codes")
     con.executemany("INSERT INTO reason_codes VALUES (?, ?)", list(validate.REASONS.items()))
-    load_reference(con)
+    con.execute("DELETE FROM correction_codes")
+    con.executemany("INSERT INTO correction_codes VALUES (?, ?)", list(validate.CORRECTIONS.items()))
+    load_reference(con, raw_dir)
     return con
 
 
-def load_reference(con) -> None:
-    """Category standards and zones come from config/, the client's own lists."""
-    for table, name in [("ref_standards", "standards.csv"), ("ref_zones", "zones.csv")]:
+def load_reference(con, raw_dir: Path = None) -> None:
+    """Client lists from config/, and the time-allowed targets file sent with the data (R18)."""
+    for table, name in [("ref_categories", "categories.csv"), ("ref_zones", "zones.csv"),
+                        ("ref_type_map", "type_map.csv"), ("ref_file_corrections", "file_corrections.csv")]:
         path = (settings.CONFIG_DIR / name).as_posix()
-        con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM read_csv('{path}', header=true)")
+        con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM read_csv('{path}', header=true, all_varchar=true)")
+    targets = sorted(Path(raw_dir or settings.RAW_DIR).glob(settings.TARGETS_PATTERN))
+    if targets:
+        con.execute(f"""CREATE OR REPLACE TABLE ref_targets AS
+            SELECT upper(trim(COMP_TYPE)) AS category_code, CAST(TIME_ALLOWED_HRS AS DOUBLE) AS hours_allowed,
+                   upper(trim(CLOCK)) AS clock
+            FROM read_csv('{targets[-1].as_posix()}', header=true, all_varchar=true)""")
+    else:
+        con.execute("CREATE TABLE IF NOT EXISTS ref_targets (category_code VARCHAR, hours_allowed DOUBLE, clock VARCHAR)")
 
 
 def _lookup(con, sql) -> dict[str, str]:
@@ -111,10 +123,14 @@ def load_file(con, path: Path) -> dict:
         con.execute("DELETE FROM rejects WHERE source_file = ?", [source])
 
         raw = validate.read_raw(path)
-        categories = _lookup(con, "SELECT category_name, category_code FROM ref_standards")
-        zones = _lookup(con, "SELECT zone_name, zone_code FROM ref_zones")
+        type_map = _lookup(con, "SELECT raw_type, category_code FROM ref_type_map")
+        zones = {r[0] for r in con.execute("SELECT zone_code FROM ref_zones").fetchall()}
+        clocks = _lookup(con, "SELECT category_code, clock FROM ref_targets")
+        y, m = validate.file_month(source)
+        shift = con.execute("SELECT coalesce(max(CAST(shift_minutes AS INTEGER)), 0) FROM ref_file_corrections "
+                            "WHERE file_month = ?", [f"{y}_{m:02d}"]).fetchall()[0][0]
         other_ids = {r[0] for r in con.execute("SELECT complaint_id FROM clean_complaints").fetchall()}
-        clean, rejects = validate.check(raw, source, categories, zones, other_ids)
+        clean, rejects = validate.check(raw, source, type_map, zones, clocks, other_ids, shift)
 
         clean = clean.with_columns(pl.lit(run_id, dtype=pl.Int32).alias("run_id"))
         rejects = rejects.with_columns(pl.lit(run_id, dtype=pl.Int32).alias("run_id"))

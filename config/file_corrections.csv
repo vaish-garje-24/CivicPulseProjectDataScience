@@ -1,0 +1,2 @@
+file_month,shift_minutes,reason
+2026_09,330,"September 2026 export is in UTC (mean registration hour 6.7 vs 11.3 in every other month); shifted +5:30 to IST. BRD open point 6"

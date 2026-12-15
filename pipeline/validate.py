@@ -1,10 +1,14 @@
-"""Row checks: structure, valid values and sense.
+"""Row checks for the KJSL complaint register (BRD 7.2, R4-R6).
 
-Every row ends up in exactly one of two places:
-  * clean  - passed every check, personal data columns removed
-  * rejects - failed a check, kept with a reason code (never dropped, never fixed)
+Every row ends up in exactly one place:
+  * loaded            - passed every check
+  * loaded, corrected - passed after a stated, rule-based correction (listed in
+                        the `corrections` column; see docs/decision_log.md)
+  * set aside         - failed a check; kept in `rejects` with a reason code.
+                        Never dropped, never silently fixed.
 
-A row gets the FIRST reason it fails, in the order of REASONS below.
+A row gets the FIRST reason it fails, in the order of REASONS.
+Personal data (CONSUMER, MOBILE) is never copied out of the raw file.
 """
 from __future__ import annotations
 
@@ -16,111 +20,148 @@ import polars as pl
 from pipeline import clock, settings
 
 REASONS = {
-    "MISSING_FIELD": "complaint_id, received_at, category, zone or status is empty",
-    "BAD_TIMESTAMP": "received_at or closed_at is not YYYY-MM-DD HH:MM:SS",
-    "OUT_OF_MONTH": "received_at is not in the month the file is for",
-    "CLOSED_BEFORE_RECEIVED": "closed_at is earlier than received_at",
-    "UNKNOWN_CATEGORY": "category is not in config/standards.csv",
-    "UNKNOWN_ZONE": "zone is not in config/zones.csv",
-    "BAD_STATUS": "status is not OPEN/CLOSED, or disagrees with closed_at",
-    "DUPLICATE_IN_FILE": "complaint_id already appeared earlier in the same file",
-    "DUPLICATE_OTHER_FILE": "complaint_id is already loaded from a different file",
+    "MISSING_FIELD": "COMP_NO, REG_DT, COMP_TYPE or STATUS is empty",
+    "TEST_ROW": "COMP_TYPE is TEST: not a complaint (BRD rule 6)",
+    "BAD_TIMESTAMP": "REG_DT or CLOSE_DT is in none of the three known formats",
+    "OUT_OF_MONTH": "registered outside the month the file is for (BRD rule 1)",
+    "UNKNOWN_CATEGORY": "COMP_TYPE does not map to a known category (config/type_map.csv)",
+    "UNKNOWN_ZONE": "ZONE is filled in but is not a known zone (config/zones.csv)",
+    "CLOSED_BEFORE_OPENED": "CLOSE_DT is earlier than REG_DT",
+    "BAD_STATUS": "STATUS unknown, or OPEN/IN PROGRESS with a close time, or RESOLVED/CLOSED without one",
+    "DUPLICATE_COPY": "exact copy of an earlier row with the same COMP_NO in this file",
+    "DUPLICATE_CHANNEL": "same COMP_NO logged again through another channel: one complaint (BRD rule 7)",
+    "DUPLICATE_OTHER_FILE": "COMP_NO already loaded from a different monthly file",
 }
 
-REQUIRED_COLUMNS = ["complaint_id", "received_at", "closed_at", "category", "zone",
-                    "ward", "channel", "status", "incident_ref"]
+CORRECTIONS = {
+    "ZONE_UNALLOCATED": "blank ZONE reported under Unallocated (BRD rule 5)",
+    "ZONE_FORMAT": "zone written as Z-04 / Zone 4 / ZONE-4 standardised to ZONE 4",
+    "TYPE_SPELLING": "COMP_TYPE spelling mapped to its category (config/type_map.csv)",
+    "STATUS_CASE": "STATUS upper-cased",
+    "TIMEZONE_SHIFT": "file exported in UTC; shifted to IST (config/file_corrections.csv)",
+}
+
+REQUIRED = ["COMP_NO", "REG_DT", "CLOSE_DT", "COMP_TYPE", "ZONE", "STATUS", "SOURCE", "LOCALITY"]
+RAW_KEEP = ["COMP_NO", "REG_DT", "CLOSE_DT", "COMP_TYPE", "ZONE", "STATUS", "SOURCE", "LOCALITY"]
+ZONE_RE = re.compile(r"^(?:ZONE|Z)?0*(\d{1,2})([AB]?)$")
 
 
 class StructureError(Exception):
     """The file itself is wrong (missing columns); nothing is loaded."""
 
 
-def file_month(path_name: str) -> tuple[int, int]:
-    m = re.search(r"(\d{4})_(\d{2})", path_name)
+def file_month(name: str) -> tuple[int, int]:
+    m = re.search(r"(\d{4})_(\d{2})", name)
     if not m:
-        raise StructureError(f"cannot read the month from file name {path_name!r}")
+        raise StructureError(f"cannot read the month from file name {name!r}")
     return int(m.group(1)), int(m.group(2))
 
 
 def read_raw(path) -> pl.DataFrame:
-    """Read every value as text so nothing is silently converted."""
-    df = pl.read_csv(path, infer_schema=False).with_columns(pl.all().fill_null(""))
-    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+    """Read every value as text, so nothing is converted behind our back."""
+    df = pl.read_csv(path, infer_schema=False)
+    missing = [c for c in REQUIRED if c not in df.columns]
     if missing:
         raise StructureError(f"{path}: missing columns {missing}")
     return df.with_row_index("row_number", offset=1)
 
 
-def check(df: pl.DataFrame, source_file: str, categories: dict[str, str],
-          zones: dict[str, str], ids_in_other_files: set[str]) -> tuple[pl.DataFrame, pl.DataFrame]:
+def normalise_zone(raw: str | None) -> str | None:
+    """'' -> UNALLOCATED; 'Z-04' / 'Zone 4' / 'ZONE-4' -> 'ZONE 4'; junk -> None."""
+    if raw is None or raw.strip() == "":
+        return settings.UNALLOCATED
+    key = re.sub(r"[^0-9A-Z]", "", raw.upper())
+    m = ZONE_RE.match(key)
+    return f"ZONE {int(m.group(1))}{m.group(2)}" if m else None
+
+
+def locality_key(raw: str | None) -> str | None:
+    return re.sub(r"[^a-z]", "", raw.lower()) if raw else None
+
+
+def _parse_ts(col: str) -> pl.Expr:
+    s = pl.col(col)
+    return pl.coalesce([s.str.strptime(pl.Datetime("us"), f, strict=False) for f in settings.TIMESTAMP_FORMATS])
+
+
+def check(df: pl.DataFrame, source_file: str, type_map: dict[str, str], zones: set[str],
+          clocks: dict[str, str], ids_in_other_files: set[str], shift_minutes: int = 0
+          ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Return (clean, rejects). len(clean) + len(rejects) == len(df), always."""
     year, month = file_month(source_file)
-    month_start = datetime(year, month, 1)
-    month_end = datetime(year + (month == 12), month % 12 + 1, 1)
-    fmt = settings.TIMESTAMP_FORMAT
+    m_start = datetime(year, month, 1)
+    m_end = datetime(year + (month == 12), month % 12 + 1, 1)
+    shift = pl.duration(minutes=shift_minutes)
 
-    d = df.with_columns(
-        pl.col(c).str.strip_chars() for c in REQUIRED_COLUMNS
+    d = df.with_columns(pl.col(c).str.strip_chars() for c in REQUIRED).with_columns(
+        reg=_parse_ts("REG_DT") + shift,
+        close=_parse_ts("CLOSE_DT") + shift,
+        type_key=pl.col("COMP_TYPE").str.to_uppercase().str.replace_all(r"\s+", " "),
+        status_u=pl.col("STATUS").str.to_uppercase(),
+        zone_code=pl.col("ZONE").map_elements(normalise_zone, return_dtype=pl.Utf8, skip_nulls=False),
     ).with_columns(
-        received_ts=pl.col("received_at").str.strptime(pl.Datetime("us"), fmt, strict=False),
-        closed_ts=pl.col("closed_at").str.strptime(pl.Datetime("us"), fmt, strict=False),
-        status_u=pl.col("status").str.to_uppercase(),
+        category_code=pl.col("type_key").replace_strict(type_map, default=None),
     )
     empty = lambda c: pl.col(c).is_null() | (pl.col(c) == "")  # noqa: E731
+    has_close = ~empty("CLOSE_DT")
 
     reason = (
-        pl.when(pl.any_horizontal(empty(c) for c in ["complaint_id", "received_at", "category", "zone", "status"]))
+        pl.when(pl.any_horizontal(empty(c) for c in ["COMP_NO", "REG_DT", "COMP_TYPE", "STATUS"]))
         .then(pl.lit("MISSING_FIELD"))
-        .when(pl.col("received_ts").is_null() | (~empty("closed_at") & pl.col("closed_ts").is_null()))
-        .then(pl.lit("BAD_TIMESTAMP"))
-        .when((pl.col("received_ts") < month_start) | (pl.col("received_ts") >= month_end))
-        .then(pl.lit("OUT_OF_MONTH"))
-        .when(pl.col("closed_ts") < pl.col("received_ts"))
-        .then(pl.lit("CLOSED_BEFORE_RECEIVED"))
-        .when(~pl.col("category").is_in(list(categories)))
-        .then(pl.lit("UNKNOWN_CATEGORY"))
-        .when(~pl.col("zone").is_in(list(zones)))
-        .then(pl.lit("UNKNOWN_ZONE"))
-        .when(~pl.col("status_u").is_in(list(settings.VALID_STATUSES))
-              | ((pl.col("status_u") == "CLOSED") & pl.col("closed_ts").is_null())
-              | ((pl.col("status_u") == "OPEN") & pl.col("closed_ts").is_not_null()))
-        .then(pl.lit("BAD_STATUS"))
-        .when(pl.col("complaint_id").is_in(list(ids_in_other_files)))
-        .then(pl.lit("DUPLICATE_OTHER_FILE"))
+        .when(pl.col("type_key") == "TEST").then(pl.lit("TEST_ROW"))
+        .when(pl.col("reg").is_null() | (has_close & pl.col("close").is_null())).then(pl.lit("BAD_TIMESTAMP"))
+        .when((pl.col("reg") < m_start) | (pl.col("reg") >= m_end)).then(pl.lit("OUT_OF_MONTH"))
+        .when(pl.col("category_code").is_null()).then(pl.lit("UNKNOWN_CATEGORY"))
+        .when(pl.col("zone_code").is_null() | ~pl.col("zone_code").is_in(list(zones))).then(pl.lit("UNKNOWN_ZONE"))
+        .when(pl.col("close") < pl.col("reg")).then(pl.lit("CLOSED_BEFORE_OPENED"))
+        .when(~pl.col("status_u").is_in(list(settings.OPEN_STATUSES | settings.DONE_STATUSES))
+              | (pl.col("status_u").is_in(list(settings.OPEN_STATUSES)) & has_close)
+              | (pl.col("status_u").is_in(list(settings.DONE_STATUSES)) & ~has_close)).then(pl.lit("BAD_STATUS"))
+        .when(pl.col("COMP_NO").is_in(list(ids_in_other_files))).then(pl.lit("DUPLICATE_OTHER_FILE"))
         .otherwise(None)
     )
     d = d.with_columns(reason_code=reason)
 
-    # Among rows that pass, a repeated complaint_id keeps the first row only.
-    repeated = (d.filter(pl.col("reason_code").is_null())
-                .filter(~pl.col("complaint_id").is_first_distinct())["row_number"])
-    d = d.with_columns(
-        reason_code=pl.when(pl.col("row_number").is_in(repeated.to_list()))
-        .then(pl.lit("DUPLICATE_IN_FILE")).otherwise(pl.col("reason_code"))
-    )
+    # One complaint per COMP_NO: the first passing row is kept; later rows are copies or second channels.
+    passing = d.filter(pl.col("reason_code").is_null())
+    first = passing.filter(pl.col("COMP_NO").is_first_distinct()).select(
+        "COMP_NO", pl.concat_str(RAW_KEEP, separator="|", ignore_nulls=True).alias("first_sig"))
+    later = passing.filter(~pl.col("COMP_NO").is_first_distinct()).join(first, on="COMP_NO").select(
+        "row_number",
+        pl.when(pl.concat_str(RAW_KEEP, separator="|", ignore_nulls=True) == pl.col("first_sig"))
+        .then(pl.lit("DUPLICATE_COPY")).otherwise(pl.lit("DUPLICATE_CHANNEL")).alias("dup_reason"))
+    d = d.join(later, on="row_number", how="left").with_columns(
+        reason_code=pl.coalesce("reason_code", "dup_reason")).sort("row_number")
 
     rejects = d.filter(pl.col("reason_code").is_not_null()).select(
         pl.lit(source_file).alias("source_file"), "row_number", "reason_code",
-        "complaint_id", "received_at", "closed_at", "category", "zone", "status",
+        pl.col("COMP_NO").alias("complaint_id"), pl.col("REG_DT").alias("reg_dt_raw"),
+        pl.col("CLOSE_DT").alias("close_dt_raw"), pl.col("COMP_TYPE").alias("comp_type_raw"),
+        pl.col("ZONE").alias("zone_raw"), pl.col("STATUS").alias("status_raw"),
     )
 
     good = d.filter(pl.col("reason_code").is_null())
+    corrections = pl.concat_str([
+        pl.when(empty("ZONE")).then(pl.lit("ZONE_UNALLOCATED")),
+        pl.when(~empty("ZONE") & (pl.col("ZONE") != pl.col("zone_code"))).then(pl.lit("ZONE_FORMAT")),
+        pl.when(pl.col("COMP_TYPE") != pl.col("category_code")).then(pl.lit("TYPE_SPELLING")),
+        pl.when(pl.col("STATUS") != pl.col("status_u")).then(pl.lit("STATUS_CASE")),
+        pl.lit("TIMEZONE_SHIFT") if shift_minutes else pl.lit(None, dtype=pl.Utf8),
+    ], separator=";", ignore_nulls=True)
     clean = good.select(
-        "complaint_id",
-        pl.when(pl.col("incident_ref") == "").then(None).otherwise(pl.col("incident_ref")).alias("incident_ref"),
-        pl.col("received_ts").alias("received_at"),
-        pl.col("closed_ts").alias("closed_at"),
-        pl.col("category").replace_strict(categories).alias("category_code"),
-        pl.col("zone").replace_strict(zones).alias("zone_code"),
-        "ward", "channel",
+        pl.col("COMP_NO").alias("complaint_id"),
+        pl.col("reg").alias("received_at"),
+        pl.col("close").alias("closed_at"),
+        "category_code", "zone_code",
+        pl.col("LOCALITY").map_elements(locality_key, return_dtype=pl.Utf8).alias("locality_key"),
+        pl.col("LOCALITY").alias("locality_raw"),
+        pl.col("SOURCE").alias("channel"),
         pl.col("status_u").alias("status"),
+        pl.when(corrections == "").then(None).otherwise(corrections).alias("corrections"),
         pl.lit(source_file).alias("source_file"),
     )
-    clean = clean.with_columns(
-        hours_24h=pl.Series([clock.hours_24h(a, b) for a, b in zip(clean["received_at"], clean["closed_at"])],
-                            dtype=pl.Float64),
-        hours_working=pl.Series([clock.hours_working(a, b) for a, b in zip(clean["received_at"], clean["closed_at"])],
-                                dtype=pl.Float64),
-    )
+    hours = [clock.elapsed(clocks.get(c, "24X7"), a, b)
+             for c, a, b in zip(clean["category_code"], clean["received_at"], clean["closed_at"])]
+    clean = clean.with_columns(hours_to_close=pl.Series(hours, dtype=pl.Float64))
     assert len(clean) + len(rejects) == len(df), "every row must be loaded or set aside"
     return clean, rejects

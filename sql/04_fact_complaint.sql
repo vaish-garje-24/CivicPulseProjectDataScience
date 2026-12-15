@@ -1,25 +1,36 @@
--- One row per valid complaint.
--- time_to_close_hours uses the clock of the complaint's category.
--- incident_id: complaints about the same burst main share one incident;
--- every other complaint is its own incident.
+-- One row per valid complaint (one per COMP_NO, BRD rule 7).
+-- Clock stops at CLOSE_DT (decision D2: RESOLVED_DT is not usable).
+-- Locality: spelling variants (Nana kheda / Nanakheda) share one key; the
+-- most common spelling is shown.
 CREATE OR REPLACE TABLE fact_complaint AS
+WITH locality_names AS (
+    SELECT locality_key, mode(locality_raw) AS locality
+    FROM clean_complaints GROUP BY locality_key
+)
 SELECT
     c.complaint_id,
-    coalesce(c.incident_ref, c.complaint_id)              AS incident_id,
+    ci.incident_id,
     c.received_at,
-    CAST(c.received_at AS DATE)                           AS received_date,
+    CAST(c.received_at AS DATE)                    AS received_date,
+    strftime(c.received_at, '%Y-%m')               AS year_month,
     c.closed_at,
-    c.closed_at IS NOT NULL                               AS is_closed,
+    c.closed_at IS NOT NULL                        AS is_closed,
     c.category_code,
-    c.zone_code,
-    c.ward,
-    c.channel,
+    k.in_measures,
     k.clock,
     k.hours_allowed,
-    CASE k.clock WHEN 'working' THEN c.hours_working ELSE c.hours_24h END AS time_to_close_hours,
-    CASE WHEN c.closed_at IS NULL THEN NULL
-         ELSE (CASE k.clock WHEN 'working' THEN c.hours_working ELSE c.hours_24h END) <= k.hours_allowed
-    END                                                   AS closed_within_allowed,
+    c.zone_code,
+    z.zone_group,
+    l.locality,
+    c.channel,
+    c.status,
+    c.hours_to_close                               AS time_to_close_hours,
+    CASE WHEN c.closed_at IS NULL OR k.hours_allowed IS NULL THEN NULL
+         ELSE c.hours_to_close <= k.hours_allowed END AS closed_within_allowed,
+    c.corrections,
     c.source_file
 FROM clean_complaints c
-JOIN dim_category k USING (category_code);
+JOIN complaint_incident ci USING (complaint_id)
+JOIN dim_category k USING (category_code)
+JOIN dim_zone z USING (zone_code)
+LEFT JOIN locality_names l USING (locality_key);

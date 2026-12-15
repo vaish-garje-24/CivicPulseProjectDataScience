@@ -1,9 +1,11 @@
-"""Paths and constants shared by the whole pipeline.
+"""Paths, file names and the business rules agreed with the client.
 
-Paths can be overridden with environment variables so tests can run on a
+Paths can be overridden with environment variables so tests run on a
 temporary folder without touching the real warehouse.
+Every rule below cites the BRD (KJSL BRD v1.0) or docs/decision_log.md.
 """
 import os
+from datetime import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,17 +15,24 @@ DB_PATH = Path(os.environ.get("CIVICPULSE_DB", ROOT / "data" / "warehouse" / "ci
 CONFIG_DIR = ROOT / "config"
 SQL_DIR = ROOT / "sql"
 
-# Monthly files are named complaints_YYYY_MM.csv
-FILE_PATTERN = "complaints_*.csv"
-TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
+# Monthly exports: KJSL_complaints_YYYY_MM.csv. Targets: KJSL_complaints_targets.csv
+FILE_PATTERN = "*complaints_20[0-9][0-9]_[0-9][0-9].csv"
+TARGETS_PATTERN = "*targets*.csv"
 
-# Working-hours clock (open question Q4 for the client: holidays, Saturdays).
-WORKDAYS = {0, 1, 2, 3, 4}  # Monday..Friday
-WORK_START_HOUR = 9
-WORK_END_HOUR = 18
+# The three timestamp formats seen in the register (BRD section 8).
+TIMESTAMP_FORMATS = ["%d-%m-%Y %H:%M", "%d/%m/%y %I:%M %p", "%Y-%m-%dT%H:%M:%S"]
 
-# Columns that hold personal data. They exist only in the raw files and are
-# never written to any warehouse table.
-PII_COLUMNS = ["customer_name", "customer_phone", "address", "description"]
+# Working hours: 10:00 to 17:30, Monday to Saturday (BRD rule 3). Holidays: config/holidays.csv (R21).
+WORKDAYS = {0, 1, 2, 3, 4, 5}
+WORK_START = time(10, 0)
+WORK_END = time(17, 30)
 
-VALID_STATUSES = {"OPEN", "CLOSED"}
+# Incidents: same type, same zone, same locality, within 6 hours of the first complaint (R15).
+INCIDENT_WINDOW_HOURS = 6
+
+# Columns holding personal data (Annexure A.3). They never leave the raw files.
+PII_COLUMNS = ["CONSUMER", "MOBILE", "consumer", "mobile", "customer_name", "customer_phone"]
+
+OPEN_STATUSES = {"OPEN", "IN PROGRESS"}
+DONE_STATUSES = {"RESOLVED", "CLOSED"}
+UNALLOCATED = "UNALLOCATED"

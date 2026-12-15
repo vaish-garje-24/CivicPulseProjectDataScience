@@ -1,0 +1,9 @@
+category_code,category_name,in_measures,note
+LEAKAGE,Leakage,true,
+NO WATER,No water,true,
+LOW PRESSURE,Low pressure,true,
+SEWER OVERFLOW,Sewer overflow,true,
+CONTAMINATED WATER,Contaminated water,true,
+METER FAULT,Meter fault,true,
+BILLING,Billing,false,Excluded from every measure (BRD 5.2 and rule 4)
+TANKER REQUEST,Tanker request,false,No time allowed in targets file; excluded until open point 5 is answered
