@@ -1,0 +1,21 @@
+# Data never goes into Git (raw files contain personal data)
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.csv
+!config/*.csv
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.streamlit/secrets.toml
