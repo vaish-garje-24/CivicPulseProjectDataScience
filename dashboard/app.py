@@ -27,15 +27,32 @@ st.markdown(T.CSS, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- data access
+@st.cache_resource(show_spinner="Building the sample warehouse (first visit only)…")
+def sample_warehouse() -> Path:
+    """The client's files never leave the laptop (Annexure A.3), so the public
+    deployment builds a warehouse from SYNTHETIC files in the client's layout."""
+    import tempfile
+
+    from pipeline import build, generate_dummy, ingest
+    work = Path(tempfile.mkdtemp(prefix="civicpulse_"))
+    raw, db = work / "raw", work / "civicpulse.duckdb"
+    generate_dummy.generate(raw)
+    c = ingest.connect(db, raw)
+    ingest.load_all(c, raw)
+    build.build(c)
+    c.close()
+    return work
+
+
 @st.cache_resource
 def connection():
-    if not settings.DB_PATH.exists():
-        st.error("No warehouse yet. Run `python -m pipeline.cli rebuild` first.")
-        st.stop()
-    return duckdb.connect(str(settings.DB_PATH), read_only=True)
+    if settings.DB_PATH.exists():
+        return duckdb.connect(str(settings.DB_PATH), read_only=True), settings.RAW_DIR
+    work = sample_warehouse()
+    return duckdb.connect(str(work / "civicpulse.duckdb"), read_only=True), work / "raw"
 
 
-con = connection()
+con, raw_dir = connection()
 cats = con.execute("SELECT category_code, category_name, hours_allowed, clock FROM dim_category WHERE in_measures").df()
 # Zone 7 was split into 7A and 7B in April 2026; measures report the combined zone group.
 zones = con.execute("SELECT DISTINCT zone_group FROM dim_zone").df()
@@ -45,7 +62,7 @@ CAT = dict(zip(cats.category_code, cats.category_name))
 ZONE = {z: z for z in zones.sort_values(["n", "zone_group"]).zone_group}
 CLOCK = {"24X7": "24-hour clock", "WORKING": "Working hours (Mon–Sat 10:00–17:30)"}
 VIEW_KEY = {"Complaints": "complaint", "Incidents": "incident"}
-is_dummy = (settings.RAW_DIR / ".dummy").exists()
+is_dummy = (raw_dir / ".dummy").exists()
 
 
 def fmt_hours(x) -> str:
@@ -75,7 +92,7 @@ tags = ['<span class="cp-tag">Release v1.0.0</span>',
         f'<span class="cp-tag">{len(ZONE)} zones · {len(CAT)} complaint types</span>']
 if is_dummy:
     tags.insert(0, '<span class="cp-tag warn"><span class="cp-dot" style="background:#e0a100"></span>'
-                   'Sample data · awaiting client files</span>')
+                   'Sample data · client figures shown offline only</span>')
 st.markdown(f"""
 <div class="cp-head">
   <div>
