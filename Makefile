@@ -9,7 +9,7 @@ help:
 	@echo "make report     - run log, rows set aside, return drift"
 	@echo "make dashboard  - open the Streamlit dashboard"
 	@echo "make test       - run the tests"
-	@echo "make data       - DUMMY data only (until the client's files are in data/raw)"
+	@echo "make data       - sample data for testing only (real files go in data/raw)"
 
 data:
 	$(PY) -m pipeline.cli generate
