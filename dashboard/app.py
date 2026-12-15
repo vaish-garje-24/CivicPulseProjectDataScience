@@ -36,11 +36,14 @@ def connection():
 
 
 con = connection()
-cats = con.execute("SELECT category_code, category_name, hours_allowed, clock FROM dim_category").df()
-zones = con.execute("SELECT zone_code, zone_name FROM dim_zone ORDER BY zone_name").df()
+cats = con.execute("SELECT category_code, category_name, hours_allowed, clock FROM dim_category WHERE in_measures").df()
+# Zone 7 was split into 7A and 7B in April 2026; measures report the combined zone group.
+zones = con.execute("SELECT DISTINCT zone_group FROM dim_zone").df()
+zones["n"] = pd.to_numeric(zones.zone_group.str.extract(r"(\d+)")[0], errors="coerce").fillna(99)
 first, last = con.execute("SELECT min(received_date), max(received_date) FROM fact_complaint").fetchall()[0]
 CAT = dict(zip(cats.category_code, cats.category_name))
-ZONE = dict(zip(zones.zone_code, zones.zone_name))
+ZONE = {z: z for z in zones.sort_values(["n", "zone_group"]).zone_group}
+CLOCK = {"24X7": "24-hour clock", "WORKING": "Working hours (Mon–Sat 10:00–17:30)"}
 VIEW_KEY = {"Complaints": "complaint", "Incidents": "incident"}
 is_dummy = (settings.RAW_DIR / ".dummy").exists()
 
@@ -56,6 +59,11 @@ def fmt_pct(x) -> str:
 def card_title(title: str, sub: str = "") -> None:
     st.markdown(f'<div class="cp-card-title">{title}</div><div class="cp-card-sub">{sub or "&nbsp;"}</div>',
                 unsafe_allow_html=True)
+
+
+def zone_rank(*a, **k) -> pd.DataFrame:
+    t = measures.zone_ranking(con, *a, **k)
+    return t.assign(zone_name=t["zone_group"])
 
 
 def show(chart, height=260):
@@ -97,10 +105,10 @@ args = dict(start=start, end=end, categories=sel_cats or None, zones=sel_zones o
 sc = measures.summary(con, "complaint", **args)
 si = measures.summary(con, "incident", **args)
 tiles = [
-    ("Received", f"{int(sc['volume']):,}", "", f"{int(si['volume']):,}"),
-    ("Median time to close", fmt_hours(sc["median_hours_to_close"]), "h", fmt_hours(si["median_hours_to_close"]) + " h"),
-    ("90th percentile to close", fmt_hours(sc["p90_hours_to_close"]), "h", fmt_hours(si["p90_hours_to_close"]) + " h"),
-    ("Closed within time allowed", fmt_pct(sc["share_closed_within_allowed"]), "", fmt_pct(si["share_closed_within_allowed"])),
+    ("Received", f"{int(sc['registered']):,}", "", f"{int(si['registered']):,}"),
+    ("Median time to resolve", fmt_hours(sc["median_hours_to_resolve"]), "h", fmt_hours(si["median_hours_to_resolve"]) + " h"),
+    ("90th percentile to resolve", fmt_hours(sc["p90_hours_to_resolve"]), "h", fmt_hours(si["p90_hours_to_resolve"]) + " h"),
+    ("Resolved within time allowed", fmt_pct(sc["share_within_allowed"]), "", fmt_pct(si["share_within_allowed"])),
     (f"Open at {end:%d %b %Y}", f"{int(sc['open_backlog']):,}", "", f"{int(si['open_backlog']):,}"),
 ]
 st.markdown('<div class="cp-kpis">' + "".join(
@@ -164,100 +172,101 @@ with tab_over:
     c1, c2 = st.columns([1.75, 1], gap="medium")
     with c1, st.container(border=True, key="card_1"):
         card_title("Complaints received each week", "A burst main is one incident but many complaints")
-        show(trend_chart(weekly_long("volume"), ",.0f", ",.0f"), 270)
+        show(trend_chart(weekly_long("registered"), ",.0f", ",.0f"), 270)
     with c2, st.container(border=True, key="card_2"):
         by_cat = measures.measure_table(con, view, start, end, ["category_code"], sel_cats or None, sel_zones or None)
         by_cat["Type"] = by_cat["category_code"].map(CAT)
         card_title(f"{view_label} by type", "Received in the selected period")
-        show(hbar(by_cat, "Type", "volume", view_color, ",.0f"), 270)
+        show(hbar(by_cat, "Type", "registered", view_color, ",.0f"), 270)
 
     c3, c4 = st.columns([1.75, 1], gap="medium")
     with c3, st.container(border=True, key="card_3"):
         card_title("Share closed within time allowed, by week", "Each type is measured on its own clock: 24 hours or working hours")
-        show(trend_chart(weekly_long("share_closed_within_allowed"), ".0%", ".1%"), 270)
+        show(trend_chart(weekly_long("share_within_allowed"), ".0%", ".1%"), 270)
     with c4, st.container(border=True, key="card_4"):
         card_title("Share within time allowed, by type", f"{view_label} · dashed line is the overall share")
-        overall = (sc if view == "complaint" else si)["share_closed_within_allowed"]
-        show(hbar(by_cat.dropna(subset=["share_closed_within_allowed"]), "Type", "share_closed_within_allowed",
+        overall = (sc if view == "complaint" else si)["share_within_allowed"]
+        show(hbar(by_cat.dropna(subset=["share_within_allowed"]), "Type", "share_within_allowed",
                   view_color, ".0%", sort_desc=False, label_fmt=".0%", ref=overall), 270)
 
 with tab_zone:
-    rank = measures.zone_ranking(con, view, **args)
+    rank = zone_rank(view, **args)
     z1, z2 = st.columns([1, 1.15], gap="medium")
     with z1, st.container(border=True, key="card_5"):
-        overall = (sc if view == "complaint" else si)["share_closed_within_allowed"]
+        overall = (sc if view == "complaint" else si)["share_within_allowed"]
         card_title("Closed within time allowed, by zone", f"{view_label} · worst first · dashed line is the overall share")
-        show(hbar(rank.dropna(subset=["share_closed_within_allowed"]), "zone_name", "share_closed_within_allowed",
+        show(hbar(rank.dropna(subset=["share_within_allowed"]), "zone_name", "share_within_allowed",
                   view_color, ".0%", sort_desc=False, label_fmt=".1%", ref=overall), 330)
     with z2, st.container(border=True, key="card_6"):
         card_title("Zone ranking", f"{view_label} · ranked by share within time allowed, then slowest 90th percentile")
-        table = rank.assign(share=rank["share_closed_within_allowed"] * 100)[
-            ["rank", "zone_name", "volume", "median_hours_to_close", "p90_hours_to_close", "share", "open_backlog"]]
+        table = rank.assign(share=rank["share_within_allowed"] * 100)[
+            ["rank", "zone_name", "registered", "median_hours_to_resolve", "p90_hours_to_resolve", "share", "open_backlog"]]
         st.dataframe(table, hide_index=True, use_container_width=True, height=35 * (len(table) + 1) + 3, column_config={
             "rank": st.column_config.NumberColumn("#", width="small"),
             "zone_name": st.column_config.TextColumn("Zone"),
-            "volume": st.column_config.NumberColumn("Received", format="%d"),
-            "median_hours_to_close": st.column_config.NumberColumn("Median h", format="%.1f"),
-            "p90_hours_to_close": st.column_config.NumberColumn("90th pct h", format="%.1f"),
+            "registered": st.column_config.NumberColumn("Received", format="%d"),
+            "median_hours_to_resolve": st.column_config.NumberColumn("Median h", format="%.1f"),
+            "p90_hours_to_resolve": st.column_config.NumberColumn("90th pct h", format="%.1f"),
             "share": st.column_config.ProgressColumn("Within allowed", format="%.1f%%", min_value=0, max_value=100),
             "open_backlog": st.column_config.NumberColumn("Open", format="%d"),
         })
 
     with st.container(border=True, key="card_7"):
         card_title("Zone × complaint type", f"{view_label} · share closed within time allowed · darker is better")
-        grid = measures.measure_table(con, view, start, end, ["zone_code", "category_code"],
-                                      sel_cats or None, sel_zones or None).dropna(subset=["share_closed_within_allowed"])
-        grid["Zone"] = grid["zone_code"].map(ZONE)
+        grid = measures.measure_table(con, view, start, end, ["zone_group", "category_code"],
+                                      sel_cats or None, sel_zones or None).dropna(subset=["share_within_allowed"])
+        grid["Zone"] = grid["zone_group"].map(ZONE)
         grid["Type"] = grid["category_code"].map(CAT)
         base = alt.Chart(grid).encode(
             x=alt.X("Type:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=110, orient="top")),
             y=alt.Y("Zone:N", title=None, sort=rank["zone_name"].tolist(), axis=alt.Axis(minExtent=104)))
         heat = base.mark_rect(cornerRadius=4, stroke="white", strokeWidth=3).encode(
-            color=alt.Color("share_closed_within_allowed:Q", title=None,
+            color=alt.Color("share_within_allowed:Q", title=None,
                             scale=alt.Scale(range=T.BLUE_RAMP, domain=[0.3, 1], clamp=True),
                             legend=alt.Legend(format=".0%", orient="right", gradientLength=180, direction="vertical")),
-            tooltip=["Zone:N", "Type:N", alt.Tooltip("share_closed_within_allowed:Q", title="Within allowed", format=".1%"),
-                     alt.Tooltip("volume:Q", title="Received", format=",")])
+            tooltip=["Zone:N", "Type:N", alt.Tooltip("share_within_allowed:Q", title="Within allowed", format=".1%"),
+                     alt.Tooltip("registered:Q", title="Received", format=",")])
         labels = base.mark_text(fontSize=11, fontWeight=500).encode(
-            text=alt.Text("share_closed_within_allowed:Q", format=".0%"),
-            color=alt.condition("datum.share_closed_within_allowed > 0.72", alt.value("white"), alt.value(T.INK)),
+            text=alt.Text("share_within_allowed:Q", format=".0%"),
+            color=alt.condition("datum.share_within_allowed > 0.72", alt.value("white"), alt.value(T.INK)),
             tooltip=alt.value(None))
         show(alt.layer(heat, labels), 340)
 
 with tab_leak:
-    leak_args = dict(start=start, end=end, categories=["LEAK"], zones=sel_zones or None)
-    allowed = float(cats.set_index("category_code").loc["LEAK", "hours_allowed"])
-    lr = measures.zone_ranking(con, view, **leak_args).dropna(subset=["share_closed_within_allowed"])
+    leak_args = dict(start=start, end=end, categories=["LEAKAGE"], zones=sel_zones or None)
+    allowed = float(cats.set_index("category_code").loc["LEAKAGE", "hours_allowed"])
+    std_label = f"{allowed:.0f}-working-hour"
+    lr = zone_rank(view, **leak_args).dropna(subset=["share_within_allowed"])
     lo = measures.summary(con, view, **leak_args)
     other_view = "incident" if view == "complaint" else "complaint"
-    lr_other = measures.zone_ranking(con, other_view, **leak_args)
+    lr_other = zone_rank(other_view, **leak_args)
     if len(lr) >= 2:
         w1, w2 = lr.iloc[0], lr.iloc[1]
         same = set(lr_other["zone_name"].head(2)) == {w1.zone_name, w2.zone_name}
         st.markdown(f"""
         <div class="cp-answer">
           <div class="cp-answer-q">Which zones repair leaks late?</div>
-          <div class="cp-answer-a">{w1.zone_name} and {w2.zone_name}. Only {w1.share_closed_within_allowed:.0%} and
-            {w2.share_closed_within_allowed:.0%} of their leaks are closed within the {allowed:.0f}-hour standard,
-            against {lo['share_closed_within_allowed']:.0%} across all zones.</div>
-          <div class="cp-answer-n">90% of leaks in {w1.zone_name} close within {w1.p90_hours_to_close:.0f} hours
-            (all zones: {lo['p90_hours_to_close']:.0f} h). {"The same two zones rank worst when counted as "
+          <div class="cp-answer-a">{w1.zone_name} and {w2.zone_name}. Only {w1.share_within_allowed:.0%} and
+            {w2.share_within_allowed:.0%} of their leaks are closed within the {std_label} standard,
+            against {lo['share_within_allowed']:.0%} across all zones.</div>
+          <div class="cp-answer-n">90% of leaks in {w1.zone_name} close within {w1.p90_hours_to_resolve:.0f} hours
+            (all zones: {lo['p90_hours_to_resolve']:.0f} h). {"The same two zones rank worst when counted as "
             + ("incidents" if view == "complaint" else "complaints") + "." if same else
             "Counted the other way, the ranking differs: see the Zones tab."}
-            Based on {int(lo['volume']):,} leak {view_label.lower()} received {start:%d %b %Y} – {end:%d %b %Y}.</div>
+            Based on {int(lo['registered']):,} leak {view_label.lower()} received {start:%d %b %Y} – {end:%d %b %Y}.</div>
         </div>""", unsafe_allow_html=True)
 
     l1, l2 = st.columns([1.15, 1], gap="medium")
     with l1, st.container(border=True, key="card_8"):
-        card_title("Leak repair time by zone", f"Median to 90th percentile, in hours · dashed line is the {allowed:.0f}-hour standard")
-        d = lr.melt(id_vars=["zone_name"], value_vars=["median_hours_to_close", "p90_hours_to_close"],
+        card_title("Leak repair time by zone", f"Median to 90th percentile, in hours · dashed line is the {std_label} standard")
+        d = lr.melt(id_vars=["zone_name"], value_vars=["median_hours_to_resolve", "p90_hours_to_resolve"],
                     var_name="m", value_name="hours")
-        d["Measure"] = d["m"].map({"median_hours_to_close": "Median", "p90_hours_to_close": "90th percentile"})
-        order = lr.sort_values("p90_hours_to_close", ascending=False)["zone_name"].tolist()
+        d["Measure"] = d["m"].map({"median_hours_to_resolve": "Median", "p90_hours_to_resolve": "90th percentile"})
+        order = lr.sort_values("p90_hours_to_resolve", ascending=False)["zone_name"].tolist()
         y = alt.Y("zone_name:N", sort=order, title=None, axis=alt.Axis(minExtent=104))
         span = alt.Chart(lr).mark_rule(strokeWidth=3, color="#cfe0f7").encode(
-            y=y, x=alt.X("median_hours_to_close:Q", title=None, axis=alt.Axis(tickCount=5, labelExpr="datum.value + ' h'")),
-            x2="p90_hours_to_close:Q")
+            y=y, x=alt.X("median_hours_to_resolve:Q", title=None, axis=alt.Axis(tickCount=5, labelExpr="datum.value + ' h'")),
+            x2="p90_hours_to_resolve:Q")
         pts = alt.Chart(d).mark_circle(size=110, opacity=1, stroke="white", strokeWidth=1.5).encode(
             y=y, x="hours:Q",
             color=alt.Color("Measure:N", scale=alt.Scale(domain=["Median", "90th percentile"],
@@ -268,15 +277,15 @@ with tab_leak:
     with l2, st.container(border=True, key="card_9"):
         card_title("Leaks closed within standard, by month", "Two slowest zones against all other zones")
         if len(lr) >= 2:
-            worst = [lr.iloc[0].zone_code, lr.iloc[1].zone_code]
+            worst = [lr.iloc[0].zone_group, lr.iloc[1].zone_group]
             rows = []
             for name, zs in [(ZONE[worst[0]], [worst[0]]), (ZONE[worst[1]], [worst[1]]),
                              ("Other zones", [z for z in (sel_zones or ZONE) if z not in worst])]:
                 if not zs:
                     continue
-                m = measures.measure_table(con, view, start, end, ["year_month"], ["LEAK"], zs)
+                m = measures.measure_table(con, view, start, end, ["year_month"], ["LEAKAGE"], zs)
                 rows.append(pd.DataFrame({"month": pd.to_datetime(m["year_month"]), "series": name,
-                                          "value": m["share_closed_within_allowed"]}))
+                                          "value": m["share_within_allowed"]}))
             mdf = pd.concat(rows)
             dom = [ZONE[worst[0]], ZONE[worst[1]], "Other zones"]
             chart = alt.Chart(mdf).mark_line(strokeWidth=2, interpolate="monotone", point=alt.OverlayMarkDef(
@@ -325,8 +334,8 @@ with tab_defs:
             {rows.replace('<td>', '<td style="padding:10px 12px;border-top:1px solid #eef0f3;vertical-align:top">')}
             </table>""", unsafe_allow_html=True)
     with st.container(border=True, key="card_13"):
-        card_title("Time allowed by complaint type", "From the client's service standards")
-        std = cats.assign(Clock=cats["clock"].map({"24h": "24-hour clock", "working": "Working hours (Mon–Fri 09:00–18:00)"}))
+        card_title("Time allowed by complaint type", "From the client's targets file · billing and tanker requests are not measured (BRD 5.2)")
+        std = cats.assign(Clock=cats["clock"].map(CLOCK))
         st.dataframe(std[["category_name", "hours_allowed", "Clock"]].sort_values("hours_allowed"), hide_index=True,
                      use_container_width=True, column_config={
                          "category_name": "Complaint type",
