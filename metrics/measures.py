@@ -37,7 +37,11 @@ MEASURES = {
 BACKLOG_DEFINITION = ("Items received before the end of the period and still open at the end of "
                       "the period.")
 
-GROUPABLE = {"zone_code", "category_code", "received_date", "year_month"}
+GROUPABLE = {"zone_code", "category_code", "received_date", "received_week", "year_month"}
+EXPRESSIONS = {
+    "year_month": "strftime(received_at, '%Y-%m')",
+    "received_week": "CAST(date_trunc('week', received_at) AS DATE)",
+}
 
 
 def _filters(categories, zones) -> tuple[str, list]:
@@ -67,7 +71,7 @@ def measure_table(con, view: str, start: date, end: date, group_by: list[str] | 
     table = _source(view)
     end_excl = end + timedelta(days=1)
     where, params = _filters(categories, zones)
-    cols = {g: (f"strftime(received_at, '%Y-%m')" if g == "year_month" else g) for g in group_by}
+    cols = {g: EXPRESSIONS.get(g, g) for g in group_by}
     select_g = "".join(f"{expr} AS {name}, " for name, expr in cols.items())
     group_sql = f"GROUP BY {', '.join(cols.values())}" if group_by else ""
     aggs = ", ".join(f"{sql} AS {name}" for name, (sql, _) in MEASURES.items())
@@ -116,3 +120,11 @@ def zone_ranking(con, view: str, start: date, end: date, categories=None, zones=
 
 def daily_trend(con, view: str, start: date, end: date, categories=None, zones=None) -> pd.DataFrame:
     return measure_table(con, view, start, end, ["received_date"], categories, zones)
+
+
+def weekly_trend(con, view: str, start: date, end: date, categories=None, zones=None) -> pd.DataFrame:
+    """Weeks start on Monday. Partial first/last weeks are flagged."""
+    t = measure_table(con, view, start, end, ["received_week"], categories, zones)
+    t["partial_week"] = (t["received_week"] < pd.Timestamp(start)) | (
+        t["received_week"] + pd.Timedelta(days=6) > pd.Timestamp(end))
+    return t
