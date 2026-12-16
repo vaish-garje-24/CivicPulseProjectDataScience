@@ -7,6 +7,7 @@ return, the review queries and the findings report exactly.
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,8 +186,8 @@ def hbar(df, y, x, color, x_fmt, sort_desc=True, label_fmt=None, ref=None):
 
 
 # ---------------------------------------------------------------- tabs
-tab_over, tab_zone, tab_leak, tab_quality, tab_defs = st.tabs(
-    ["Overview", "Zones", "Leak repairs", "Data quality", "Definitions"])
+tab_over, tab_monday, tab_zone, tab_leak, tab_quality, tab_defs = st.tabs(
+    ["Overview", "Monday review", "Zones", "Leak repairs", "Data quality", "Definitions"])
 
 with tab_over:
     c1, c2 = st.columns([1.75, 1], gap="medium")
@@ -208,6 +209,61 @@ with tab_over:
         overall = (sc if view == "complaint" else si)["share_within_allowed"]
         show(hbar(by_cat.dropna(subset=["share_within_allowed"]), "Type", "share_within_allowed",
                   view_color, ".0%", sort_desc=False, label_fmt=".0%", ref=overall), 270)
+
+with tab_monday:
+    # BRD 9 weekly status, R14/R26 backlog trend, R20 overdue list, R22/R23 the filed return.
+    week_start = end - timedelta(days=end.weekday())
+    m1, m2 = st.columns([1.15, 1], gap="medium")
+    with m1, st.container(border=True, key="card_m1"):
+        card_title(f"Weekly status, week of {week_start:%d %b %Y}", "The Monday report, by zone · complaints view")
+        ws = measures.weekly_status(con, week_start, zones=sel_zones or None)
+        ws["Zone"] = ws["zone_group"].map(ZONE).fillna(ws["zone_group"])
+        st.dataframe(ws[["Zone", "brought_forward", "registered", "resolved", "pending", "pending_beyond_allowed"]],
+                     hide_index=True, width="stretch", height=35 * (len(ws) + 1) + 3, column_config={
+                         "brought_forward": st.column_config.NumberColumn("Brought forward", format="%d"),
+                         "registered": st.column_config.NumberColumn("Registered", format="%d"),
+                         "resolved": st.column_config.NumberColumn("Resolved", format="%d"),
+                         "pending": st.column_config.NumberColumn("Pending", format="%d"),
+                         "pending_beyond_allowed": st.column_config.NumberColumn("Beyond time allowed", format="%d")})
+    with m2, st.container(border=True, key="card_m2"):
+        card_title("Open backlog at the end of each day", "Complaints still open · selected types and zones")
+        bt = measures.backlog_trend(con, start, end, sel_cats or None, sel_zones or None)
+        show(alt.Chart(bt).mark_area(line={"color": view_color}, color=view_color, opacity=0.18).encode(
+            x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %y", tickCount="month", labelAngle=0)),
+            y=alt.Y("open_end_of_day:Q", title=None),
+            tooltip=[alt.Tooltip("date:T", format="%d %b %Y", title="Day"),
+                     alt.Tooltip("open_end_of_day:Q", title="Open", format=","),
+                     alt.Tooltip("oldest_open_days:Q", title="Oldest open, days")]), 300)
+
+    with st.container(border=True, key="card_m3"):
+        as_of = datetime.combine(end + timedelta(days=1), datetime.min.time())
+        od = measures.overdue_list(con, as_of, sel_cats or None, sel_zones or None)
+        card_title(f"Overdue at {end:%d %b %Y}: {len(od):,} complaints",
+                   "Open and past their time allowed · oldest first · for zone engineers")
+        if not od.empty:
+            od = od.assign(Type=od["category_code"].map(CAT), Zone=od["zone_group"].map(ZONE).fillna(od["zone_group"]))
+            st.dataframe(od[["complaint_id", "Zone", "Type", "locality", "received_at", "hours_over"]].head(500),
+                         hide_index=True, width="stretch", height=320, column_config={
+                             "complaint_id": "Reference", "locality": "Locality",
+                             "received_at": st.column_config.DatetimeColumn("Received", format="DD MMM YYYY HH:mm"),
+                             "hours_over": st.column_config.NumberColumn("Hours over", format="%.0f")})
+
+    with st.container(border=True, key="card_m4"):
+        filed = con.execute("SELECT DISTINCT year_month FROM regulator_return ORDER BY 1 DESC").df()["year_month"].tolist()
+        if filed:
+            r1, r2 = st.columns([1, 3])
+            with r1:
+                ym = st.selectbox("Return for", filed, key="return_month")
+            card_title(f"Regulator return, {ym}", "As filed and frozen: later months never change it (R23) · whole numbers (rule 8)")
+            ret = con.execute("SELECT item, registered, resolved_within_time, resolved_late, pending_month_end, pct_within_time "
+                              "FROM regulator_return WHERE year_month = ? AND cut = 'type' ORDER BY item = 'TOTAL', item", [ym]).df()
+            ret["item"] = ret["item"].map(lambda c: CAT.get(c, c.capitalize()))
+            st.dataframe(ret, hide_index=True, width="stretch", column_config={
+                "item": "Complaint type", "registered": st.column_config.NumberColumn("Registered", format="%d"),
+                "resolved_within_time": st.column_config.NumberColumn("Resolved within time", format="%d"),
+                "resolved_late": st.column_config.NumberColumn("Resolved late", format="%d"),
+                "pending_month_end": st.column_config.NumberColumn("Pending at month end", format="%d"),
+                "pct_within_time": st.column_config.NumberColumn("% within time", format="%d%%")})
 
 with tab_zone:
     rank = zone_rank(view, **args)
