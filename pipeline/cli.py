@@ -6,6 +6,9 @@
     python -m pipeline.cli build             # SQL tables + frozen regulator returns
     python -m pipeline.cli rebuild           # delete the warehouse and rebuild from raw files
     python -m pipeline.cli report            # run log, rejects and return drift
+    python -m pipeline.cli notes             # run logs + data quality note to data/out
+    python -m pipeline.cli findings          # findings report to data/out/findings
+    python -m pipeline.cli tankers           # change request: tanker log + summer note
 """
 from __future__ import annotations
 
@@ -34,6 +37,9 @@ def main(argv=None) -> int:
     sub.add_parser("build")
     sub.add_parser("rebuild")
     sub.add_parser("report")
+    sub.add_parser("notes")
+    sub.add_parser("findings")
+    sub.add_parser("tankers")
     a = p.parse_args(argv)
 
     if a.cmd == "generate":
@@ -64,6 +70,21 @@ def main(argv=None) -> int:
         print(con.sql("SELECT reason_code, count(*) AS rows FROM rejects GROUP BY 1 ORDER BY 2 DESC"))
         drift = build.return_drift(con)
         print("return drift:", "none" if drift.empty else f"{len(drift)} figures differ from filed returns")
+    if a.cmd == "notes":
+        from reports import notes
+        for path in notes.write(con, settings.DB_PATH.parent.parent / "out"):
+            print("  wrote", path)
+    if a.cmd == "tankers":
+        from pipeline import tankers
+        runs = tankers.load_all(con)
+        for r in runs:
+            print(f"  {r['source_file']}: read={r['rows_read']}  loaded={r['rows_loaded']}  set_aside={r['rows_set_aside']}")
+        if not runs:
+            print("  no tanker log in data/raw yet (expected by 19 Dec); showing complaints only")
+        print(tankers.summer_note(con).to_string(index=False))
+    if a.cmd == "findings":
+        from reports import findings
+        print("  wrote", findings.write(con, settings.DB_PATH.parent.parent / "out" / "findings"))
     con.close()
     return 0
 
