@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from metrics import measures
-from pipeline import incidents, settings
+from pipeline import incidents, settings, schemas
 
 RETURN_SCHEMA = """
 CREATE TABLE IF NOT EXISTS regulator_return (
@@ -104,5 +104,6 @@ def export_returns(con, out_dir: Path) -> list[Path]:
 def build(con) -> dict:
     n_incidents = incidents.build(con)
     files = run_sql_files(con)
+    checked = schemas.check_warehouse(con)  # pandera: fail the build if a rule is broken
     new = publish_returns(con)
-    return {"incidents": n_incidents, "sql_files": files, "returns_frozen": new}
+    return {"incidents": n_incidents, "sql_files": files, "checked": checked, "returns_frozen": new}
