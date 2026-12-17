@@ -37,6 +37,10 @@ def _half(df: pd.DataFrame, lo: str, hi: str) -> pd.DataFrame:
     return df[(df["year_month"] >= lo) & (df["year_month"] <= hi)]
 
 
+def _floor5(x: float) -> float:
+    return max(0.0, 5 * (int(x) // 5) - 5)
+
+
 def compute(con) -> dict:
     """All figures the report states, in one place so tests can check them."""
     zones = measures.zone_ranking(con, "complaint", START, END, categories=LEAK)
@@ -59,9 +63,9 @@ def compute(con) -> dict:
 
     locality = con.execute("""
         SELECT locality, count(*) AS resolved,
-               count(*) FILTER (WHERE NOT closed_within_allowed) AS late
+               count(*) FILTER (WHERE NOT resolved_within_allowed) AS late
         FROM fact_complaint
-        WHERE in_measures AND category_code = 'LEAKAGE' AND is_closed AND zone_group = ?
+        WHERE in_measures AND category_code = 'LEAKAGE' AND is_resolved AND zone_group = ?
           AND received_at >= ? AND received_at < ?
         GROUP BY locality ORDER BY late DESC""", [worst[0], START, measures._end_ts(END)]).df()
     late_total = int(locality["late"].sum())
@@ -69,16 +73,21 @@ def compute(con) -> dict:
 
     weekday = con.execute("""
         SELECT dayname(received_at) AS day, isodow(received_at) AS n,
-               avg(CAST(NOT closed_within_allowed AS DOUBLE)) AS late_share, count(*) AS resolved
+               avg(CAST(NOT resolved_within_allowed AS DOUBLE)) AS late_share, count(*) AS resolved
         FROM fact_complaint
-        WHERE in_measures AND category_code = 'LEAKAGE' AND is_closed AND zone_group IN (?, ?)
+        WHERE in_measures AND category_code = 'LEAKAGE' AND is_resolved AND zone_group IN (?, ?)
           AND received_at >= ? AND received_at < ?
         GROUP BY 1, 2 ORDER BY 2""", [*worst, START, measures._end_ts(END)]).df()
 
     summer = measures.measure_table(con, "complaint", date(2026, 4, 1), date(2026, 6, 30),
                                     ["zone_group"], ["NO WATER"]).sort_values("registered", ascending=False)
 
-    return dict(zones=zones, overall=overall, incidents=inc, worst=worst, monthly=monthly,
+    set_aside = con.execute("SELECT count(*) FILTER (WHERE reason_code = 'RESOLVED_BEFORE_OPENED'), "
+                            "count(*) FROM rejects").fetchone()
+    loaded = con.execute("SELECT count(*) FROM fact_complaint").fetchone()[0]
+
+    return dict(resolved_before_opened=int(set_aside[0]), set_aside=int(set_aside[1]), loaded=int(loaded),
+                zones=zones, overall=overall, incidents=inc, worst=worst, monthly=monthly,
                 monthly_all=monthly_all, halves=halves, locality=locality, late_total=late_total,
                 top_localities=top, weekday=weekday, summer=summer)
 
@@ -90,7 +99,7 @@ def _charts(f: dict) -> list[tuple[str, str, alt.Chart]]:
     z["flag"] = z["zone_group"].isin(w).map({True: "Misses most often", False: "Other zones"})
     avg = f["overall"]["share_within_allowed"] * 100
     c1 = (alt.Chart(z).mark_bar(clip=True).encode(
-        x=alt.X("pct:Q", title="Leaks repaired within the time allowed (%)", scale=alt.Scale(domain=[70, 95])),
+        x=alt.X("pct:Q", title="Leaks repaired within the time allowed (%)", scale=alt.Scale(domain=[_floor5(z["pct"].min()), 100])),
         y=alt.Y("zone_group:N", sort=list(z["zone_group"]), title=None),
         color=alt.Color("flag:N", scale=alt.Scale(domain=["Misses most often", "Other zones"], range=[BAD, "#b9c2d8"]),
                         legend=alt.Legend(title=None, orient="bottom")))
@@ -102,7 +111,7 @@ def _charts(f: dict) -> list[tuple[str, str, alt.Chart]]:
     t["pct"] = t["share_within_allowed"] * 100
     c2 = alt.Chart(t).mark_line(point=True).encode(
         x=alt.X("year_month:O", title=None),
-        y=alt.Y("pct:Q", title="Within time allowed (%)", scale=alt.Scale(domain=[65, 95])),
+        y=alt.Y("pct:Q", title="Within time allowed (%)", scale=alt.Scale(domain=[_floor5(t["pct"].min()), 100])),
         color=alt.Color("zone_group:N", scale=alt.Scale(domain=[*w, "All zones"], range=[BAD, "#f08c00", INK]),
                         legend=alt.Legend(title=None, orient="bottom")))
 
@@ -129,9 +138,9 @@ def _charts(f: dict) -> list[tuple[str, str, alt.Chart]]:
         x=alt.X("registered:Q", title="No-water complaints, April to June 2026"),
         y=alt.Y("zone_group:N", sort="-x", title=None))
 
-    return [("1", "Which zones miss the leak target", c1), ("2", "Getting worse since May", c2),
-            ("3", "More leaks reported in the two zones", c3), ("4", f"Where the late repairs are in {w[0]}", c4),
-            ("5", "Leaks reported early in the week are late more often", c5),
+    return [("1", "Which zones miss the leak target", c1), ("2", "Month by month", c2),
+            ("3", "Leak complaints reported in the two zones", c3), ("4", f"Where the late repairs are in {w[0]}", c4),
+            ("5", "Late repairs by the day the leak was reported", c5),
             ("6", "No-water complaints, April to June (for the Collector's note)", c6)]
 
 
@@ -147,32 +156,48 @@ def render(f: dict) -> str:
     s = f["summer"].head(3)
     e = html.escape
 
+    def move(a, b):
+        return "rose" if b > a + 0.005 else "fell" if b < a - 0.005 else "stayed level"
+    trend = ("It is getting worse" if h[w[0]][1] < h[w[0]][0] - 0.005
+             else "It is improving, but still below the rest" if h[w[0]][1] > h[w[0]][0] + 0.005
+             else "It is not changing")
     answer = (f"{w[0]} and {w[1]} miss the leak repair target most often: {pct(z.loc[w[0], 'share_within_allowed'])} "
               f"and {pct(z.loc[w[1], 'share_within_allowed'])} of leaks repaired within the time allowed, "
-              f"against {pct(f['overall']['share_within_allowed'])} across all zones. It is getting worse: "
-              f"{w[0]} fell from {pct(h[w[0]][0])} (Nov to Apr) to {pct(h[w[0]][1])} (May to Oct), "
-              f"{w[1]} from {pct(h[w[1]][0])} to {pct(h[w[1]][1])}, and all zones from "
-              f"{pct(h['All zones'][0])} to {pct(h['All zones'][1])}.")
+              f"against {pct(f['overall']['share_within_allowed'])} across all zones. {trend}: "
+              f"{w[0]} {move(*h[w[0]])} from {pct(h[w[0]][0])} (Nov to Apr) to {pct(h[w[0]][1])} (May to Oct), "
+              f"{w[1]} {move(*h[w[1]])} from {pct(h[w[1]][0])} to {pct(h[w[1]][1])}, and all zones "
+              f"{move(*h['All zones'])} from {pct(h['All zones'][0])} to {pct(h['All zones'][1])}.")
 
     recs = [
         (f"Add repair capacity in {w[0]}, starting with {', '.join(top['locality'].head(3))}.",
          f"The 5 worst localities ({', '.join(top['locality'])}) hold {top_late} of {w[0]}'s "
-         f"{f['late_total']} late leak repairs. Leak complaints in {w[0]} and {w[1]} rose through the year (chart 3) "
-         f"while the crews did not."),
-        ("Put extra repair crew on duty Monday to Wednesday.",
+         f"{f['late_total']} late leak repairs (chart 4), so extra crew there reaches most of the problem."),
+        ("Put extra repair crew on duty Monday to Wednesday." if early > late_wk else
+         "Keep crew numbers even across the week, and check Thursday to Saturday cover.",
          f"In {w[0]} and {w[1]}, leaks reported Monday to Wednesday are repaired late {pct(early)} of the time, "
          f"against {pct(late_wk)} for Thursday to Saturday (chart 5)."),
-        (f"Put {w[0]} and {w[1]} on the Monday review, with a target to be back at "
-         f"{pct(f['overall']['share_within_allowed'])} by March.",
+        (f"Put {w[0]} and {w[1]} on the Monday review, with a target to reach the all-zone figure "
+         f"({pct(f['overall']['share_within_allowed'])}) by March.",
          "The dashboard's zone ranking and overdue list show it every week, so a slip is seen in days, not at year end."),
     ]
 
+    same_bottom = set(f["incidents"][f["incidents"]["zone_group"] != "Unallocated"]["zone_group"].head(2)) == set(w)
     sure = [
         f"The gap is not caused by burst mains counted many times: counted as incidents, {w[0]} is still "
         f"{pct(inc.loc[w[0], 'share_within_allowed'])} and {w[1]} {pct(inc.loc[w[1], 'share_within_allowed'])}.",
-        f"Each zone has {int(z['resolved'].min())} or more resolved leak complaints, so the ranking is not noise.",
-        "Limits: the clock stops at CLOSED (RESOLVED_DT exists only from April 2026); public holidays are not "
-        "yet excluded because the list has not arrived; October still has open complaints, so its figure may move.",
+        f"Each zone has {int(z['resolved'].min())} or more resolved leak complaints. These are small numbers, "
+        "so zones a few points apart could swap places"
+        + ("; the same two zones are at the bottom when counted as incidents." if same_bottom else "."),
+        f"Clock stop (agreed with KJSL, 17 Dec): the clock stops when the complaint is RESOLVED. RESOLVED_DT is "
+        f"used from April 2026; before that, CLOSE_DT minus the system's three-day timer. For "
+        f"{f['resolved_before_opened']:,} complaints that time is earlier than the registration time, so they are "
+        f"set aside (reason RESOLVED_BEFORE_OPENED) until KJSL checks them. This report uses the {f['loaded']:,} "
+        f"complaints that passed every check, and its figures will change when those rows are cleared.",
+        "Time allowed for a leak repair (agreed with KJSL, 17 Dec): 48 hours until 31 March 2026 and 24 hours from "
+        "1 April 2026, when the regulator's rules took effect, on the 24-hour clock. The September 2026 file was "
+        "exported in UTC and is shifted by +5:30.",
+        "Other limits: public holidays are not yet excluded because the list has not arrived; October still has "
+        "open complaints, so its figure may move.",
     ]
 
     charts = _charts(f)

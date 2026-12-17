@@ -61,7 +61,7 @@ def test_pandera_passes_on_a_good_build(built):
 
 def test_pandera_catches_a_closed_before_opened_row(built):
     df = built.execute("SELECT * FROM fact_complaint").df()
-    df.loc[df["is_closed"].idxmax(), "closed_at"] = df["received_at"].min() - pd.Timedelta(days=1)
+    df.loc[df["is_resolved"].idxmax(), "resolved_at"] = df["received_at"].min() - pd.Timedelta(days=1)
     with pytest.raises(pandera.errors.SchemaError):
         schemas.COMPLAINT.validate(df)
 

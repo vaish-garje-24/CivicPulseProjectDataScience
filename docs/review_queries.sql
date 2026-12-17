@@ -10,10 +10,10 @@
 -- R1. Headline: registered, resolved, median and p90 hours, share within time
 --     allowed. Complaints view, all measured types, whole year.
 SELECT count(*)                                            AS registered,
-       count(*) FILTER (WHERE is_closed)                   AS resolved,
-       median(time_to_close_hours)                         AS median_hours_to_resolve,
-       quantile_cont(time_to_close_hours, 0.9)             AS p90_hours_to_resolve,
-       avg(CAST(closed_within_allowed AS DOUBLE))          AS share_within_allowed
+       count(*) FILTER (WHERE is_resolved)                   AS resolved,
+       median(time_to_resolve_hours)                         AS median_hours_to_resolve,
+       quantile_cont(time_to_resolve_hours, 0.9)             AS p90_hours_to_resolve,
+       avg(CAST(resolved_within_allowed AS DOUBLE))          AS share_within_allowed
 FROM fact_complaint
 WHERE in_measures
   AND received_at >= TIMESTAMP '2025-11-01' AND received_at < TIMESTAMP '2026-11-01';
@@ -21,9 +21,9 @@ WHERE in_measures
 -- R2. The client's question: leaks repaired within the time allowed, by zone,
 --     worst first (dashboard zone ranking, type = Leakage).
 SELECT zone_group,
-       count(*) FILTER (WHERE is_closed)                   AS resolved,
-       avg(CAST(closed_within_allowed AS DOUBLE))          AS share_within_allowed,
-       quantile_cont(time_to_close_hours, 0.9)             AS p90_hours_to_resolve
+       count(*) FILTER (WHERE is_resolved)                   AS resolved,
+       avg(CAST(resolved_within_allowed AS DOUBLE))          AS share_within_allowed,
+       quantile_cont(time_to_resolve_hours, 0.9)             AS p90_hours_to_resolve
 FROM fact_complaint
 WHERE in_measures AND category_code = 'LEAKAGE'
   AND received_at >= TIMESTAMP '2025-11-01' AND received_at < TIMESTAMP '2026-11-01'
@@ -32,7 +32,7 @@ ORDER BY share_within_allowed, p90_hours_to_resolve DESC;
 
 -- R3. Same headline, incidents view (one burst main = one incident).
 SELECT count(*)                                            AS registered,
-       avg(CAST(closed_within_allowed AS DOUBLE))          AS share_within_allowed
+       avg(CAST(resolved_within_allowed AS DOUBLE))          AS share_within_allowed
 FROM fact_incident
 WHERE in_measures
   AND received_at >= TIMESTAMP '2025-11-01' AND received_at < TIMESTAMP '2026-11-01';
@@ -43,7 +43,7 @@ SELECT count(*) AS open_backlog
 FROM fact_complaint
 WHERE in_measures
   AND received_at < TIMESTAMP '2026-11-01'
-  AND (closed_at IS NULL OR closed_at >= TIMESTAMP '2026-11-01');
+  AND (resolved_at IS NULL OR resolved_at >= TIMESTAMP '2026-11-01');
 
 -- R5. Every file balances: rows read = rows loaded + rows set aside (R6).
 SELECT source_file, rows_read, rows_loaded, rows_set_aside,

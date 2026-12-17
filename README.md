@@ -7,8 +7,9 @@ operations dashboard, and an answer to the client's question:
 *which zones repair leaks late, with numbers we can defend to the regulator?*
 
 > **Status:** built on the client's real register (KJSL BRD v1.0): twelve monthly
-> files, Nov 2025 to Oct 2026. 31,845 rows read = 30,602 loaded + 1,243 set aside
-> with a reason code, matching the BRD. Put the files in `data/raw/` as
+> files, Nov 2025 to Oct 2026. 31,845 rows read = 6,831 loaded + 25,014 set aside
+> with a reason code. 24,359 of those have a resolved time before registration; the client
+> asked for them to be set aside while she checks them (D2, 17 Dec). Put the files in `data/raw/` as
 > `KJSL_complaints_YYYY_MM.csv` (with `KJSL_complaints_targets.csv`) and run `make rebuild`.
 
 ## Run it
@@ -20,7 +21,7 @@ pip install -r requirements.txt
 
 make rebuild     # one command: raw files -> checks -> warehouse -> pandera checks -> regulator returns
 make dashboard   # http://localhost:8501
-make test        # 58 tests
+make test        # 65 tests
 make notes       # run logs + data quality note      -> data/out/
 make findings    # findings report for management    -> data/out/findings/
 python -m pipeline.cli tankers   # change request: tanker log + summer note

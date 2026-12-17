@@ -71,7 +71,7 @@ def test_billing_and_tanker_are_left_out(built):
 def test_median_and_p90_match_plain_sql(built):
     s = measures.summary(built, "complaint", *MAR)
     med, p90 = built.execute(
-        "SELECT median(time_to_close_hours), quantile_cont(time_to_close_hours, 0.9) FROM fact_complaint "
+        "SELECT median(time_to_resolve_hours), quantile_cont(time_to_resolve_hours, 0.9) FROM fact_complaint "
         "WHERE in_measures AND received_at >= '2026-03-01' AND received_at < '2026-04-01'").fetchall()[0]
     assert s["median_hours_to_resolve"] == pytest.approx(med)
     assert s["p90_hours_to_resolve"] == pytest.approx(p90)
@@ -81,7 +81,7 @@ def test_open_backlog_is_a_snapshot(built):
     s = measures.summary(built, "complaint", *MAR)
     plain = built.execute(
         "SELECT count(*) FROM fact_complaint WHERE in_measures AND received_at < '2026-04-01' "
-        "AND (closed_at IS NULL OR closed_at >= '2026-04-01')").fetchall()[0][0]
+        "AND (resolved_at IS NULL OR resolved_at >= '2026-04-01')").fetchall()[0][0]
     assert s["open_backlog"] == plain
 
 
@@ -131,3 +131,12 @@ def test_april_return_unchanged_after_later_months_load(tmp_path, raw_dir):
 def test_bad_view_rejected(built):
     with pytest.raises(ValueError):
         measures.summary(built, "zones", *MAR)
+
+
+def test_leak_time_allowed_changes_on_1_april(built):
+    """Client, 17 Dec (D5, D13): leak repair 48 h until 31 March 2026, 24 h after, on the 24-hour clock."""
+    rows = dict(built.execute("""
+        SELECT received_at >= TIMESTAMP '2026-04-01', any_value(hours_allowed) FROM fact_complaint
+        WHERE category_code = 'LEAKAGE' GROUP BY 1""").fetchall())
+    assert rows == {False: 48.0, True: 24.0}
+    assert built.execute("SELECT clock FROM dim_category WHERE category_code = 'LEAKAGE'").fetchone()[0] == "24X7"

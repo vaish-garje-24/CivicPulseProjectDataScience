@@ -8,7 +8,7 @@ TYPE_MAP = {"LEAKAGE": "LEAKAGE", "LEAK": "LEAKAGE", "NO WATER": "NO WATER", "BI
 ZONES = {"ZONE 4", "ZONE 7A", "UNALLOCATED"}
 CLOCKS = {"LEAKAGE": "WORKING", "NO WATER": "24X7"}
 FILE = "KJSL_complaints_2026_03.csv"
-GOOD = dict(COMP_NO="KJ1", REG_DT="14-03-2026 08:12", CLOSE_DT="15-03-2026 17:40", COMP_TYPE="LEAKAGE",
+GOOD = dict(COMP_NO="KJ1", REG_DT="14-03-2026 08:12", CLOSE_DT="18-03-2026 17:40", COMP_TYPE="LEAKAGE",
             ZONE="ZONE 4", STATUS="CLOSED", SOURCE="PHONE", CONSUMER="A. Name", MOBILE="9000000000",
             LOCALITY="Freeganj", RESOLVED_DT=None)
 
@@ -41,6 +41,11 @@ def test_good_row_loads():
     ({"STATUS": "OPEN"}, "BAD_STATUS"),
     ({"STATUS": "CLOSED", "CLOSE_DT": None}, "BAD_STATUS"),
     ({"STATUS": "PENDING"}, "BAD_STATUS"),
+    ({"CLOSE_DT": "15-03-2026 17:40"}, "RESOLVED_BEFORE_OPENED"),
+    ({"CLOSE_DT": "20-03-2026 17:40", "RESOLVED_DT": "13-03-2026 10:00"},
+     "RESOLVED_BEFORE_OPENED"),
+    ({"CLOSE_DT": "20-03-2026 17:40", "RESOLVED_DT": "17.03.2026"},
+     "BAD_TIMESTAMP"),
 ])
 def test_each_rule_sets_the_row_aside(row, code):
     assert reason(**row) == code
@@ -83,7 +88,7 @@ def test_spelling_and_case_corrections_are_stated():
 
 
 def test_timezone_shift_is_applied_and_stated():
-    clean, _ = run({"REG_DT": "14-03-2026 03:30", "CLOSE_DT": "14-03-2026 04:30"}, shift=330)
+    clean, _ = run({"REG_DT": "14-03-2026 03:30", "CLOSE_DT": "17-03-2026 04:30"}, shift=330)
     assert clean["received_at"][0].hour == 9
     assert "TIMEZONE_SHIFT" in clean["corrections"][0]
 
@@ -99,3 +104,18 @@ def test_every_row_is_accounted_for():
     rows = [{}, {"COMP_TYPE": "TEST", "COMP_NO": "2"}, {"COMP_NO": "3", "ZONE": None}, {}]
     clean, rejects = run(*rows)
     assert len(clean) + len(rejects) == 4
+
+
+def test_clock_stops_at_resolved_dt_when_given():
+    clean, rejects = run({"REG_DT": "14-04-2026 08:12", "CLOSE_DT": "20-04-2026 17:40",
+                          "RESOLVED_DT": "15-04-2026 09:00"}, file="KJSL_complaints_2026_04.csv")
+    assert len(rejects) == 0
+    assert str(clean["resolved_at"][0]) == "2026-04-15 09:00:00"
+    assert str(clean["system_closed_at"][0]) == "2026-04-20 17:40:00"
+    assert "RESOLVED_FROM_CLOSE" not in (clean["corrections"][0] or "")
+
+
+def test_before_april_resolved_is_close_minus_three_days_and_stated():
+    clean, _ = run({})
+    assert str(clean["resolved_at"][0]) == "2026-03-15 17:40:00"
+    assert "RESOLVED_FROM_CLOSE" in clean["corrections"][0]

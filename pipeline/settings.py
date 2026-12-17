@@ -34,5 +34,11 @@ INCIDENT_WINDOW_HOURS = 6
 PII_COLUMNS = ["CONSUMER", "MOBILE", "consumer", "mobile", "customer_name", "customer_phone"]
 
 OPEN_STATUSES = {"OPEN", "IN PROGRESS"}
+
+# The clock stops at RESOLVED (client, 17 Dec). CLOSED is the system's timer, three days later (D2).
+CLOSE_TIMER_DAYS = 3
+
+# An incident is resolved when this share of its complaints is resolved (client, 17 Dec; D4).
+INCIDENT_RESOLVED_SHARE = 0.9
 DONE_STATUSES = {"RESOLVED", "CLOSED"}
 UNALLOCATED = "UNALLOCATED"

@@ -13,21 +13,21 @@ from pipeline import settings
 
 _BASE = {
     "received_at": Column("datetime64[us]", nullable=False, coerce=True),
-    "closed_at": Column("datetime64[us]", nullable=True, coerce=True),
-    "is_closed": Column(bool),
+    "resolved_at": Column("datetime64[us]", nullable=True, coerce=True),
+    "is_resolved": Column(bool),
     "category_code": Column(str, nullable=False),
     "in_measures": Column(bool),
     "zone_code": Column(str, nullable=False),
     "zone_group": Column(str, nullable=False),
-    "time_to_close_hours": Column(float, Check.ge(0), nullable=True),
-    "closed_within_allowed": Column("boolean", nullable=True, coerce=True),
+    "time_to_resolve_hours": Column(float, Check.ge(0), nullable=True),
+    "resolved_within_allowed": Column("boolean", nullable=True, coerce=True),
 }
 
 _RULES = [
-    Check(lambda d: d["closed_at"].isna() | (d["closed_at"] >= d["received_at"]),
+    Check(lambda d: d["resolved_at"].isna() | (d["resolved_at"] >= d["received_at"]),
           error="closed before opened"),
-    Check(lambda d: d["is_closed"] == d["closed_at"].notna(), error="is_closed disagrees with closed_at"),
-    Check(lambda d: d["time_to_close_hours"].isna() == d["closed_at"].isna(),
+    Check(lambda d: d["is_resolved"] == d["resolved_at"].notna(), error="is_resolved disagrees with resolved_at"),
+    Check(lambda d: d["time_to_resolve_hours"].isna() == d["resolved_at"].isna(),
           error="time to resolve must exist exactly when the item is resolved"),
     Check(lambda d: ~d.columns.isin(settings.PII_COLUMNS).any(), element_wise=False,
           error="personal data column found outside the raw files"),

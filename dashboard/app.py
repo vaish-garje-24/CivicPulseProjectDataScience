@@ -202,7 +202,7 @@ with tab_over:
 
     c3, c4 = st.columns([1.75, 1], gap="medium")
     with c3, st.container(border=True, key="card_3"):
-        card_title("Share closed within time allowed, by week", "Each type is measured on its own clock: 24 hours or working hours")
+        card_title("Share resolved within time allowed, by week", "Each type is measured on its own clock: 24 hours or working hours")
         show(trend_chart(weekly_long("share_within_allowed"), ".0%", ".1%"), 270)
     with c4, st.container(border=True, key="card_4"):
         card_title("Share within time allowed, by type", f"{view_label} · dashed line is the overall share")
@@ -270,7 +270,7 @@ with tab_zone:
     z1, z2 = st.columns([1, 1.15], gap="medium")
     with z1, st.container(border=True, key="card_5"):
         overall = (sc if view == "complaint" else si)["share_within_allowed"]
-        card_title("Closed within time allowed, by zone", f"{view_label} · worst first · dashed line is the overall share")
+        card_title("Resolved within time allowed, by zone", f"{view_label} · worst first · dashed line is the overall share")
         show(hbar(rank.dropna(subset=["share_within_allowed"]), "zone_name", "share_within_allowed",
                   view_color, ".0%", sort_desc=False, label_fmt=".1%", ref=overall), 330)
     with z2, st.container(border=True, key="card_6"):
@@ -288,7 +288,7 @@ with tab_zone:
         })
 
     with st.container(border=True, key="card_7"):
-        card_title("Zone × complaint type", f"{view_label} · share closed within time allowed · darker is better")
+        card_title("Zone × complaint type", f"{view_label} · share resolved within time allowed · darker is better")
         grid = measures.measure_table(con, view, start, end, ["zone_group", "category_code"],
                                       sel_cats or None, sel_zones or None).dropna(subset=["share_within_allowed"])
         grid["Zone"] = grid["zone_group"].map(ZONE)
@@ -311,7 +311,8 @@ with tab_zone:
 with tab_leak:
     leak_args = dict(start=start, end=end, categories=["LEAKAGE"], zones=sel_zones or None)
     allowed = float(cats.set_index("category_code").loc["LEAKAGE", "hours_allowed"])
-    std_label = f"{allowed:.0f}-working-hour"
+    leak_clock = cats.set_index("category_code").loc["LEAKAGE", "clock"]
+    std_label = f"{allowed:.0f}-hour" if leak_clock == "24X7" else f"{allowed:.0f}-working-hour"
     lr = zone_rank(view, **leak_args).dropna(subset=["share_within_allowed"])
     lo = measures.summary(con, view, **leak_args)
     other_view = "incident" if view == "complaint" else "complaint"
@@ -323,7 +324,7 @@ with tab_leak:
         <div class="cp-answer">
           <div class="cp-answer-q">Which zones repair leaks late?</div>
           <div class="cp-answer-a">{w1.zone_name} and {w2.zone_name}. Only {w1.share_within_allowed:.0%} and
-            {w2.share_within_allowed:.0%} of their leaks are closed within the {std_label} standard,
+            {w2.share_within_allowed:.0%} of their leaks are resolved within the {std_label} standard,
             against {lo['share_within_allowed']:.0%} across all zones.</div>
           <div class="cp-answer-n">90% of leaks in {w1.zone_name} close within {w1.p90_hours_to_resolve:.0f} hours
             (all zones: {lo['p90_hours_to_resolve']:.0f} h). {"The same two zones rank worst when counted as "
@@ -351,7 +352,7 @@ with tab_leak:
         std = alt.Chart(pd.DataFrame({"v": [allowed]})).mark_rule(color=T.MUTED, strokeDash=[4, 4]).encode(x="v:Q")
         show(alt.layer(span, std, pts), 320)
     with l2, st.container(border=True, key="card_9"):
-        card_title("Leaks closed within standard, by month", "Two slowest zones against all other zones")
+        card_title("Leaks resolved within standard, by month", "Two slowest zones against all other zones")
         if len(lr) >= 2:
             worst = [lr.iloc[0].zone_group, lr.iloc[1].zone_group]
             rows = []
@@ -416,6 +417,9 @@ with tab_defs:
                      width="stretch", column_config={
                          "category_name": "Complaint type",
                          "hours_allowed": st.column_config.NumberColumn("Hours allowed", format="%d h")})
+        st.caption("Leak repair: 48 hours until 31 March 2026, 24 hours from 1 April 2026, on the 24-hour clock "
+                   "(agreed with KJSL, 17 Dec). The clock stops when a complaint is RESOLVED; before April 2026, "
+                   "CLOSE_DT minus three days.")
 
 st.markdown('<div class="cp-foot">CivicPulse Phase 1 · Team No 3 · figures reproduce with docs/review_queries.sql</div>',
             unsafe_allow_html=True)

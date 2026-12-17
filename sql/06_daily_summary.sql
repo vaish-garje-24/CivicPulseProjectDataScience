@@ -10,8 +10,8 @@ WITH grid AS (
     SELECT received_date AS date, zone_code, category_code, count(*) AS opened
     FROM fact_complaint GROUP BY ALL
 ), closed AS (
-    SELECT CAST(closed_at AS DATE) AS date, zone_code, category_code, count(*) AS closed
-    FROM fact_complaint WHERE is_closed GROUP BY ALL
+    SELECT CAST(resolved_at AS DATE) AS date, zone_code, category_code, count(*) AS closed
+    FROM fact_complaint WHERE is_resolved GROUP BY ALL
 ), open_eod AS (
     SELECT d.date, f.zone_code, f.category_code,
            count(*) AS open_end_of_day,
@@ -19,7 +19,7 @@ WITH grid AS (
     FROM dim_date d
     JOIN fact_complaint f
       ON f.received_at < d.date + INTERVAL 1 DAY
-     AND (f.closed_at IS NULL OR f.closed_at >= d.date + INTERVAL 1 DAY)
+     AND (f.resolved_at IS NULL OR f.resolved_at >= d.date + INTERVAL 1 DAY)
     GROUP BY ALL
 )
 SELECT g.date, g.zone_code, z.zone_group, g.category_code, k.in_measures,
