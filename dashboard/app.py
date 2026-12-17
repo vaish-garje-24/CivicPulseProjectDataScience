@@ -92,7 +92,7 @@ def show(chart, height=260):
 
 
 # ---------------------------------------------------------------- header
-tags = ['<span class="cp-tag">Release v1.0.0</span>',
+tags = ['<span class="cp-tag">Release v1.1.0</span>',
         f'<span class="cp-tag">{len(ZONE)} zones · {len(CAT)} complaint types</span>']
 if is_dummy:
     tags.insert(0, '<span class="cp-tag warn"><span class="cp-dot" style="background:#e0a100"></span>'

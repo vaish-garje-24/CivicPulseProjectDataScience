@@ -217,7 +217,7 @@ h1{{font-size:28px;margin:0 0 4px}}h2{{font-size:19px;margin:28px 0 8px}}.sub{{c
 ol li{{margin-bottom:10px}}figure{{margin:18px 0;break-inside:avoid}}figcaption{{margin-bottom:6px}}
 @media print{{body{{margin:0 auto}}}}</style></head><body>
 <h1>Leak repairs by zone: findings for the board</h1>
-<div class="sub">Kshipra Jal Seva Limited · Release 1.0 · data 1 Nov 2025 to 31 Oct 2026 · prepared by Team 3, LogicVeda</div>
+<div class="sub">Kshipra Jal Seva Limited · Release 1.1 · data 1 Nov 2025 to 31 Oct 2026 · prepared by Team 3, LogicVeda</div>
 <h2>The answer</h2><p class="ans">{e(answer)}</p>
 <h2>What to do</h2><ol>{"".join(f"<li><b>{e(a)}</b><br>{e(b)}</li>" for a, b in recs)}</ol>
 <h2>How sure we are</h2><ul>{"".join(f"<li>{e(x)}</li>" for x in sure)}</ul>
