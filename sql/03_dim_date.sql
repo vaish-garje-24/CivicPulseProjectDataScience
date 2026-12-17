@@ -2,7 +2,7 @@
 CREATE OR REPLACE TABLE dim_date AS
 WITH bounds AS (
     SELECT CAST(min(received_at) AS DATE) AS first_day,
-           CAST(greatest(max(received_at), coalesce(max(closed_at), max(received_at))) AS DATE) AS last_day
+           CAST(greatest(max(received_at), coalesce(max(resolved_at), max(received_at))) AS DATE) AS last_day
     FROM clean_complaints
 )
 SELECT

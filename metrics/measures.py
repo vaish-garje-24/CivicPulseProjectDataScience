@@ -30,14 +30,14 @@ VIEWS = {"complaint": "fact_complaint", "incident": "fact_incident"}
 MEASURES = {
     "registered": ("count(*)",
                    "Complaints (or incidents) registered in the period."),
-    "resolved": ("count(*) FILTER (WHERE is_closed)",
+    "resolved": ("count(*) FILTER (WHERE is_resolved)",
                  "Of those, how many have been resolved (CLOSE_DT filled in)."),
-    "median_hours_to_resolve": ("median(time_to_close_hours)",
+    "median_hours_to_resolve": ("median(time_to_resolve_hours)",
                                 "Middle value of hours from registration to CLOSE_DT, resolved items only, "
                                 "on the category's clock (24x7 or working hours 10:00-17:30 Mon-Sat)."),
-    "p90_hours_to_resolve": ("quantile_cont(time_to_close_hours, 0.9)",
+    "p90_hours_to_resolve": ("quantile_cont(time_to_resolve_hours, 0.9)",
                              "90% of resolved items were resolved within this many hours (same clock rule)."),
-    "share_within_allowed": ("avg(CAST(closed_within_allowed AS DOUBLE))",
+    "share_within_allowed": ("avg(CAST(resolved_within_allowed AS DOUBLE))",
                              "Of the items registered in the period and resolved, the share resolved within "
                              "the time allowed for their type (targets file)."),
 }
@@ -92,7 +92,7 @@ def measure_table(con, view: str, start: date, end: date, group_by: list[str] | 
     bl_group = f"GROUP BY {', '.join(snapshot)}" if snapshot else ""
     backlog = con.execute(
         f"SELECT {bl_select}count(*) AS open_backlog FROM {table} "
-        f"WHERE received_at < ? AND (closed_at IS NULL OR closed_at >= ?){where} {bl_group}",
+        f"WHERE received_at < ? AND (resolved_at IS NULL OR resolved_at >= ?){where} {bl_group}",
         [end_ts, end_ts, *params]).df()
 
     if not group_by:
@@ -143,7 +143,7 @@ def overdue_list(con, as_of: datetime, categories=None, zones=None) -> pd.DataFr
     where, params = _filters(categories, zones)
     open_now = con.execute(
         f"SELECT complaint_id, category_code, zone_code, zone_group, locality, received_at, clock, hours_allowed "
-        f"FROM fact_complaint WHERE received_at < ? AND (closed_at IS NULL OR closed_at >= ?) "
+        f"FROM fact_complaint WHERE received_at < ? AND (resolved_at IS NULL OR resolved_at >= ?) "
         f"AND hours_allowed IS NOT NULL{where}", [as_of, as_of, *params]).df()
     if open_now.empty:
         return open_now.assign(age_hours=[], hours_over=[])
@@ -162,10 +162,10 @@ def weekly_status(con, week_start: date, zones=None) -> pd.DataFrame:
     where, params = _filters(None, zones)
     t = con.execute(f"""
         SELECT zone_group,
-          count(*) FILTER (WHERE received_at < ? AND (closed_at IS NULL OR closed_at >= ?)) AS brought_forward,
+          count(*) FILTER (WHERE received_at < ? AND (resolved_at IS NULL OR resolved_at >= ?)) AS brought_forward,
           count(*) FILTER (WHERE received_at >= ? AND received_at < ?)                        AS registered,
-          count(*) FILTER (WHERE closed_at >= ? AND closed_at < ?)                            AS resolved,
-          count(*) FILTER (WHERE received_at < ? AND (closed_at IS NULL OR closed_at >= ?))   AS pending
+          count(*) FILTER (WHERE resolved_at >= ? AND resolved_at < ?)                            AS resolved,
+          count(*) FILTER (WHERE received_at < ? AND (resolved_at IS NULL OR resolved_at >= ?))   AS pending
         FROM fact_complaint WHERE true{where} GROUP BY zone_group ORDER BY zone_group""",
         [ws, ws, ws, we, ws, we, we, we, *params]).df()
     over = overdue_list(con, we, zones=zones).groupby("zone_group").size().rename("pending_beyond_allowed")
@@ -184,9 +184,9 @@ def regulator_return(con, year_month: str, by: str = "category_code") -> pd.Data
     t = con.execute(f"""
         SELECT {by},
           count(*)                                                                   AS registered,
-          count(*) FILTER (WHERE closed_at < ? AND closed_within_allowed)            AS resolved_within_time,
-          count(*) FILTER (WHERE closed_at < ? AND NOT closed_within_allowed)        AS resolved_late,
-          count(*) FILTER (WHERE closed_at IS NULL OR closed_at >= ?)                AS pending_month_end
+          count(*) FILTER (WHERE resolved_at < ? AND resolved_within_allowed)            AS resolved_within_time,
+          count(*) FILTER (WHERE resolved_at < ? AND NOT resolved_within_allowed)        AS resolved_late,
+          count(*) FILTER (WHERE resolved_at IS NULL OR resolved_at >= ?)                AS pending_month_end
         FROM fact_complaint
         WHERE in_measures AND received_at >= ? AND received_at < ?
         GROUP BY {by} ORDER BY {by}""", [me, me, me, ms, me]).df()

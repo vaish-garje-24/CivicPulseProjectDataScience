@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS run_log (
 CREATE TABLE IF NOT EXISTS clean_complaints (
     complaint_id    VARCHAR PRIMARY KEY,
     received_at     TIMESTAMP NOT NULL,
-    closed_at       TIMESTAMP,
+    resolved_at     TIMESTAMP,        -- clock stop: RESOLVED_DT, or CLOSE_DT minus 3 days (D2)
+    system_closed_at TIMESTAMP,       -- CLOSE_DT as exported
     category_code   VARCHAR NOT NULL,
     zone_code       VARCHAR NOT NULL,
     locality_key    VARCHAR,
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS clean_complaints (
     status          VARCHAR NOT NULL,
     corrections     VARCHAR,          -- stated, rule-based corrections; NULL if none
     source_file     VARCHAR NOT NULL,
-    hours_to_close  DOUBLE,           -- on the category's own clock (R19)
+    hours_to_resolve  DOUBLE,           -- on the category's own clock (R19)
     run_id          INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rejects (
@@ -89,6 +90,16 @@ def load_reference(con, raw_dir: Path = None) -> None:
             FROM read_csv('{targets[-1].as_posix()}', header=true, all_varchar=true)""")
     else:
         con.execute("CREATE TABLE IF NOT EXISTS ref_targets (category_code VARCHAR, hours_allowed DOUBLE, clock VARCHAR)")
+    # Changes the client gave us that the targets file does not show (D5, D13): leak repair was
+    # 48 hours until 31 March 2026, and it is on the 24-hour clock.
+    changes = (settings.CONFIG_DIR / "target_changes.csv").as_posix()
+    con.execute(f"""CREATE OR REPLACE TABLE ref_target_changes AS
+        SELECT upper(trim(category_code)) AS category_code, CAST(valid_from AS DATE) AS valid_from,
+               CAST(nullif(valid_to, '') AS DATE) AS valid_to, CAST(hours_allowed AS DOUBLE) AS hours_allowed,
+               upper(trim(clock)) AS clock, agreed
+        FROM read_csv('{changes}', header=true, all_varchar=true)""")
+    con.execute("""UPDATE ref_targets t SET clock = c.clock FROM ref_target_changes c
+                   WHERE c.category_code = t.category_code AND c.valid_to IS NULL""")
 
 
 def _lookup(con, sql) -> dict[str, str]:

@@ -37,7 +37,7 @@ def test_any_order_gives_same_result(tmp_path, raw_dir):
         ingest.load_file(b, p)
     build.build(a)
     build.build(b)
-    q = "SELECT complaint_id, incident_id, received_at, closed_at, category_code, zone_code FROM fact_complaint ORDER BY 1"
+    q = "SELECT complaint_id, incident_id, received_at, resolved_at, category_code, zone_code FROM fact_complaint ORDER BY 1"
     assert a.execute(q).fetchall() == b.execute(q).fetchall()
 
 
@@ -61,7 +61,7 @@ def test_no_name_or_phone_outside_raw_files(built):
             "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ?", [t]).fetchall()
         cols = [c for c, _ in info]
         assert not {c.upper() for c in cols} & {"CONSUMER", "MOBILE"}, f"{t} has personal data columns"
-        for c in [c for c, dtype in info if dtype == "VARCHAR"]:
+        for c in [c for c, dtype in info if dtype == "VARCHAR" and not c.endswith("sha256")]:  # hex hashes
             hits = con.execute(
                 f'SELECT count(*) FROM "{t}" WHERE regexp_matches(CAST("{c}" AS VARCHAR), \'(^|[^0-9])[6-9][0-9]{{9}}([^0-9]|$)\')'
             ).fetchall()[0][0]

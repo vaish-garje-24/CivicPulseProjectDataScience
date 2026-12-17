@@ -40,7 +40,7 @@ or the Docker image). Next month's file loads with `python -m pipeline.cli inges
 | dim_zone | zone code | 02_dim_zone.sql | zone_group joins 7, 7A, 7B; Unallocated for blanks |
 | dim_date | day | 03_dim_date.sql | working day flag, Monday to Saturday (holidays are applied in the clock) |
 | fact_complaint | one complaint | 04_fact_complaint.sql | hours to resolve on its clock, within allowed |
-| fact_incident | one incident | 05_fact_incident.sql | resolved when its last complaint is resolved |
+| fact_incident | one incident | 05_fact_incident.sql | resolved when 90 per cent of its complaints are resolved (D4) |
 | daily_summary | day × type × zone | 06_daily_summary.sql | opened, closed, open at end of day, oldest open |
 | regulator_return | month × cut × item | build.py | frozen; drift reported, never restated |
 | fact_tanker, tanker_rejects, tanker_run_log | one dispatch row | tankers.py | change request |
@@ -53,11 +53,12 @@ First failing check wins. Every row is loaded, loaded with a stated correction, 
 |---|---|
 | MISSING_FIELD | COMP_NO, REG_DT, COMP_TYPE or STATUS empty |
 | TEST_ROW | COMP_TYPE is TEST (rule 6) |
-| BAD_TIMESTAMP | REG_DT or CLOSE_DT in none of the 3 known formats |
+| BAD_TIMESTAMP | REG_DT, CLOSE_DT or RESOLVED_DT in none of the 3 known formats |
 | OUT_OF_MONTH | registered outside the file's month (rule 1) |
 | UNKNOWN_CATEGORY | type not in config/type_map.csv |
 | UNKNOWN_ZONE | zone filled in but unknown |
 | CLOSED_BEFORE_OPENED | CLOSE_DT earlier than REG_DT |
+| RESOLVED_BEFORE_OPENED | time resolved (RESOLVED_DT, or CLOSE_DT minus 3 days) earlier than REG_DT; client to check (D2) |
 | BAD_STATUS | status unknown, or open with a close time, or closed without one |
 | DUPLICATE_COPY | exact copy of a row already in the file |
 | DUPLICATE_CHANNEL | same COMP_NO through a second channel (rule 7) |
@@ -85,7 +86,7 @@ client's targets file (D13). Code: `pipeline/clock.py`.
 
 | Risk | Handling |
 |---|---|
-| Clock stop (RESOLVED vs CLOSED) not agreed | CLOSE_DT used (D2); one constant to change |
+| Most resolved times fall before registration | Set aside with a reason code and counted (D2); the client is checking the values. Measures rest on the rows that pass until then |
 | Holiday list not received | hours slightly overstated on working clock; stated as a limit in the findings |
 | Personal data leaking | PII columns never copied; tests and pandera check every table |
 | Later corrected file changes a filed month | filed return frozen; drift reported |

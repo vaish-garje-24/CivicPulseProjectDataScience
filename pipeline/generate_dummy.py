@@ -65,8 +65,11 @@ def _row(rng, n, reg, ctype, zone, locality, closed, utc):
     status = rng.choice(["CLOSED"] * 9 + ["RESOLVED"]) if closed else rng.choice(["OPEN", "IN PROGRESS"])
     if rng.random() < 0.08:
         status = status.lower()
-    resolved = (closed - timedelta(hours=72) + shift) if closed and reg >= datetime(2026, 4, 1) else None
-    return [f"KJ{n:06d}", _fmt(reg + shift, rng), _fmt(closed + shift, rng) if closed else "",
+    # `closed` is when the work was done. The system closes the complaint three days later (D2);
+    # RESOLVED_DT is exported only from April 2026.
+    resolved = (closed + shift) if closed and reg >= datetime(2026, 4, 1) else None
+    system_close = closed + timedelta(days=3) + shift if closed else None
+    return [f"KJ{n:06d}", _fmt(reg + shift, rng), _fmt(system_close, rng) if closed else "",
             rng.choice(SPELLINGS[ctype]), _zone(zone, reg, rng), status, rng.choice(SOURCES),
             f"{rng.choice('ARSMLJI')}. Test", f"9{rng.randint(100000000, 999999999)}", locality,
             resolved.strftime("%d-%m-%Y %H:%M") if resolved else ""]
@@ -103,6 +106,8 @@ def generate_month(year, month, n, rng, start_no, utc=False):
         r[2] = r[1]  # placeholder, replaced below so close < reg
         reg = _parse(r[1])
         r[2] = _fmt(reg - timedelta(hours=rng.uniform(1, 12)), rng)
+    for r in rng.sample([r for r in rows if r[10]], k=min(len([r for r in rows if r[10]]), max(2, n // 100))):
+        r[10] = (_parse(r[1]) - timedelta(hours=rng.uniform(1, 48))).strftime("%d-%m-%Y %H:%M")  # resolved before registered
     for r in rng.sample(rows, k=max(2, n // 120)):
         rows.append(list(r))                                     # exact copy
     for r in rng.sample(rows, k=max(2, n // 60)):

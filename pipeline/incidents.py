@@ -5,15 +5,17 @@ and the same locality, registered within 6 hours of the incident's FIRST
 complaint, are one incident. A complaint more than 6 hours after the first one
 starts a new incident. Complaints with no locality are their own incident.
 
-An incident is resolved when its last complaint is resolved (R17; open point 2),
-so its time to resolve runs from the first registration to the last closure,
-on the category's clock.
+An incident is resolved when 90 per cent of its complaints are resolved (client,
+17 Dec; D4), so one forgotten complaint cannot keep it open for weeks. Its time
+to resolve runs from the first registration to the resolution that reaches 90
+per cent, on the category's clock. Below ten complaints that means all of them.
 
 The grouping only depends on the loaded complaints, so it is the same whatever
 order the monthly files were loaded in.
 """
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 
 import polars as pl
@@ -37,19 +39,28 @@ def assign(complaints: pl.DataFrame, window_hours: float = settings.INCIDENT_WIN
     return pl.DataFrame({"complaint_id": out_c, "incident_id": out_i}, schema={"complaint_id": pl.Utf8, "incident_id": pl.Utf8})
 
 
+def resolved_time(opened_count: int, resolved: list) -> object:
+    """The time the incident reaches the 90 per cent rule, or None if it has not."""
+    need = math.ceil(settings.INCIDENT_RESOLVED_SHARE * opened_count - 1e-9)
+    done = sorted(t for t in resolved if t is not None)
+    return done[need - 1] if len(done) >= need else None
+
+
 def incident_hours(con) -> pl.DataFrame:
-    """Hours from first registration to last closure, on the category's clock."""
+    """When each incident is resolved and its hours to resolve, on the category's clock."""
     rows = con.execute("""
         SELECT ci.incident_id, any_value(t.clock) AS clock, min(c.received_at) AS opened,
-               CASE WHEN bool_and(c.closed_at IS NOT NULL) THEN max(c.closed_at) END AS closed
+               count(*) AS n, list(c.resolved_at) AS resolved
         FROM clean_complaints c
         JOIN complaint_incident ci USING (complaint_id)
         LEFT JOIN ref_targets t USING (category_code)
         GROUP BY ci.incident_id""").fetchall()
+    stops = [resolved_time(r[3], r[4]) for r in rows]
     return pl.DataFrame({
         "incident_id": [r[0] for r in rows],
-        "hours_to_close": [clock.elapsed(r[1] or "24X7", r[2], r[3]) for r in rows],
-    }, schema={"incident_id": pl.Utf8, "hours_to_close": pl.Float64})
+        "resolved_at": stops,
+        "hours_to_resolve": [clock.elapsed(r[1] or "24X7", r[2], s) for r, s in zip(rows, stops)],
+    }, schema={"incident_id": pl.Utf8, "resolved_at": pl.Datetime("us"), "hours_to_resolve": pl.Float64})
 
 
 def build(con) -> int:
